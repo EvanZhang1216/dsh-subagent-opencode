@@ -83,6 +83,18 @@ export function createOpenCodeTool(
     },
     ...(options.turnTimeoutMs ? { timeoutMs: options.turnTimeoutMs } : {}),
     isConcurrencySafe: () => true,
+    presentCall(rawArgs: unknown) {
+      const obj = rawArgs && typeof rawArgs === 'object' ? (rawArgs as Record<string, unknown>) : {}
+      const action = typeof obj.action === 'string' ? obj.action : 'run'
+      const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : undefined
+      const sessionId = typeof obj.session_id === 'string' && obj.session_id.trim() ? obj.session_id.trim() : undefined
+      return {
+        card: 'generic',
+        title: `opencode ${action}${label ? `: ${label}` : sessionId ? ` (${sessionId})` : ''}`,
+        kind: 'subagent',
+        rawInput: rawArgs,
+      }
+    },
     output: {
       schema: {
         type: 'object',
@@ -94,9 +106,9 @@ export function createOpenCodeTool(
           state: { type: 'string' },
           output: { type: 'string' },
           background: { type: 'boolean' },
-          sessions: { type: 'array' },
-          toolSummary: { type: 'array' },
-          lspDiagnostics: { type: 'array' },
+          sessions: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          toolSummary: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          lspDiagnostics: { type: 'array', items: { type: 'object', additionalProperties: true } },
         },
       },
       render: (_args, value): DshContentBlock[] => [{ type: 'text', text: renderToolValue(value) }],

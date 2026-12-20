@@ -47,12 +47,34 @@ export function resolveOpenCodeBinary(
     for (const candidate of candidates) {
       const fullPath = path.join(dir, candidate)
       if (isExecutableFile(fullPath, platform)) {
+        if (platform === 'win32' && /\.(cmd|bat)$/i.test(fullPath)) {
+          const nativeExe = resolveWindowsNativeExeFromNpmShim(dir)
+          if (nativeExe) return nativeExe
+        }
         return fullPath
       }
     }
   }
 
   throw new OpenCodeBinaryNotFoundError()
+}
+
+/**
+ * On Windows, `npm i -g opencode-ai` places `opencode.cmd` on PATH while DSH's
+ * `ctx.subprocess.spawn` runs without a shell (`shell: false`), which cannot
+ * directly spawn `.cmd` shims. Prefer the real native `.exe` when present.
+ */
+function resolveWindowsNativeExeFromNpmShim(shimDir: string): string | undefined {
+  const nativeCandidates = [
+    path.join(shimDir, 'node_modules', 'opencode-ai', 'node_modules', 'opencode-windows-x64', 'bin', 'opencode.exe'),
+    path.join(shimDir, 'node_modules', 'opencode-ai', 'node_modules', 'opencode-windows-x64-baseline', 'bin', 'opencode.exe'),
+    path.join(shimDir, 'node_modules', 'opencode-ai', 'node_modules', 'opencode-windows-arm64', 'bin', 'opencode.exe'),
+    path.join(shimDir, 'node_modules', 'opencode-ai', 'bin', 'opencode.exe'),
+  ]
+  for (const candidate of nativeCandidates) {
+    if (isExecutableFile(candidate, 'win32')) return candidate
+  }
+  return undefined
 }
 
 function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean {

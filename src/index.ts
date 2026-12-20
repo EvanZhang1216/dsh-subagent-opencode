@@ -19,10 +19,7 @@ import { createOpenCodeTool } from './tools/opencode-tool.js'
 
 export const name = 'subagent-opencode'
 
-export const inject = {
-  required: ['tools', 'subprocess'] as const,
-  optional: ['subagents', 'credentials'] as const,
-}
+export const inject = ['tools', 'subprocess'] as const
 
 export interface Config {
   /** Optional explicit path to the `opencode` executable; defaults to `PATH` lookup. */
@@ -138,12 +135,23 @@ export function apply(ctx: DshContext, rawConfig: Config = {}): () => void {
   )
   if (typeof toolDisposer === 'function') disposers.push(toolDisposer)
 
-  // Track B (Compatibility): standard one-shot provider on `ctx.subagents`.
-  if (config.enableSubagentProvider && ctx.subagents) {
-    const providerDisposer = ctx.subagents.registerProvider(
-      new OpenCodeSubagentProvider(config.providerName, manager, ctx.logger),
-    )
-    disposers.push(providerDisposer)
+  // Track B (Compatibility): standard one-shot provider on `ctx.subagents` (optional seam).
+  if (config.enableSubagentProvider) {
+    if (typeof ctx.inject === 'function') {
+      ctx.inject(['subagents'], subCtx => {
+        if (subCtx.subagents) {
+          const d = subCtx.subagents.registerProvider(
+            new OpenCodeSubagentProvider(config.providerName, manager, subCtx.logger ?? ctx.logger),
+          )
+          disposers.push(d)
+        }
+      })
+    } else if (ctx.subagents) {
+      const providerDisposer = ctx.subagents.registerProvider(
+        new OpenCodeSubagentProvider(config.providerName, manager, ctx.logger),
+      )
+      disposers.push(providerDisposer)
+    }
   }
 
   const cleanup = () => {

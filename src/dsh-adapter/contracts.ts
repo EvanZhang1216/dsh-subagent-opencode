@@ -84,6 +84,7 @@ export interface DshToolDefinition {
   readonly output: DshToolOutputDefinition
   readonly timeoutMs?: number
   isConcurrencySafe?(args: unknown): boolean
+  presentCall?(args: unknown): Record<string, unknown> | undefined
   execute(args: unknown, exec: DshToolRunContext): Promise<unknown>
 }
 
@@ -142,6 +143,8 @@ export interface DshContext {
   readonly subagents?: DshSubagentsService | undefined
   readonly subprocess: DshSubprocessService
   readonly credentials?: DshCredentialsService | undefined
+  get?<T = unknown>(key: string): T | undefined
+  inject?(deps: readonly string[], callback: (ctx: DshContext) => void): void
   effect?(callback: () => (() => void) | void): () => void
   on?(event: string, listener: (...args: unknown[]) => unknown): () => void
 }

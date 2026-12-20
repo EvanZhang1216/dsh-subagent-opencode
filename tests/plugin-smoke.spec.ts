@@ -16,8 +16,7 @@ import {
 
 test('plugin exports named Cordis metadata and registers both tracks cleanly', async () => {
   assert.equal(name, 'subagent-opencode')
-  assert.deepEqual(inject.required, ['tools', 'subprocess'])
-  assert.deepEqual(inject.optional, ['subagents', 'credentials'])
+  assert.deepEqual(inject, ['tools', 'subprocess'])
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', 'http://127.0.0.1')
