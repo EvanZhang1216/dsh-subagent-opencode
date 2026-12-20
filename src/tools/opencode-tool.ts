@@ -1,0 +1,304 @@
+/**
+ * Track A (Primary): Registers a unified, multi-action `opencode` tool on `ctx.tools`
+ * that unlocks full continuable execution on top of OpenCode:
+ * - `start`: start a new coding task in the caller's cwd (sync or background)
+ * - `followup`: continue an existing session (with automatic cold resume)
+ * - `steer`: safely redirect an in-flight turn (abort -> confirm idle -> send)
+ * - `status`: inspect current state, recent tool trace summary, and LSP diagnostics
+ * - `list`: list managed OpenCode sessions
+ * - `stop`: cancel an active turn on a session
+ */
+
+import {
+  resolveCwdFromToolExec,
+  type DshContentBlock,
+  type DshToolDefinition,
+  type DshToolRunContext,
+} from '../dsh-adapter/index.js'
+import type {
+  OpenCodeSessionManager,
+  SessionStatusSnapshot,
+  TurnOutcome,
+} from '../opencode/index.js'
+
+export type OpenCodeToolAction = 'start' | 'followup' | 'steer' | 'status' | 'list' | 'stop'
+
+export interface OpenCodeToolArgs {
+  readonly action: OpenCodeToolAction
+  readonly session_id?: string
+  readonly prompt?: string
+  readonly model?: string
+  readonly label?: string
+  readonly background?: boolean
+}
+
+export interface CreateOpenCodeToolOptions {
+  readonly toolName: string
+  readonly turnTimeoutMs?: number | undefined
+}
+
+export function createOpenCodeTool(
+  manager: OpenCodeSessionManager,
+  options: CreateOpenCodeToolOptions,
+): DshToolDefinition {
+  return {
+    name: options.toolName,
+    description:
+      'Delegate coding and implementation tasks to OpenCode (with built-in LSP diagnostics, file editing, and shell execution). '
+      + 'Supports multi-turn sessions (`start`, `followup`), safe mid-turn redirection (`steer`), progress inspection (`status`, `list`), and cancellation (`stop`).',
+    parameters: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['action'],
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['start', 'followup', 'steer', 'status', 'list', 'stop'],
+          description:
+            'Operation to perform: `start` creates a new OpenCode session; `followup` continues an idle/cold session; '
+            + '`steer` safely interrupts an active turn and redirects it; `status` inspects progress/tool traces/LSP diagnostics; '
+            + '`list` enumerates sessions; `stop` cancels an active turn.',
+        },
+        session_id: {
+          type: 'string',
+          description: 'Target OpenCode session id (required for `followup`, `steer`, `status`, and `stop`).',
+        },
+        prompt: {
+          type: 'string',
+          description: 'Task or follow-up/steering instruction (required for `start`, `followup`, and `steer`).',
+        },
+        model: {
+          type: 'string',
+          description: 'Optional `provider/model-id` override for this turn.',
+        },
+        label: {
+          type: 'string',
+          description: 'Optional short human-readable task label for `start`.',
+        },
+        background: {
+          type: 'boolean',
+          description: 'When true, return immediately while OpenCode continues running; poll with `status`.',
+        },
+      },
+    },
+    ...(options.turnTimeoutMs ? { timeoutMs: options.turnTimeoutMs } : {}),
+    isConcurrencySafe: () => true,
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: true,
+        required: ['action'],
+        properties: {
+          action: { type: 'string' },
+          sessionId: { type: 'string' },
+          state: { type: 'string' },
+          output: { type: 'string' },
+          background: { type: 'boolean' },
+          sessions: { type: 'array' },
+          toolSummary: { type: 'array' },
+          lspDiagnostics: { type: 'array' },
+        },
+      },
+      render: (_args, value): DshContentBlock[] => [{ type: 'text', text: renderToolValue(value) }],
+    },
+    async execute(rawArgs: unknown, exec: DshToolRunContext): Promise<unknown> {
+      const args = parseArgs(rawArgs)
+
+      switch (args.action) {
+        case 'start': {
+          const prompt = requireNonEmpty(args.prompt, 'prompt', 'start')
+          const cwd = resolveCwdFromToolExec(exec)
+          const outcome = await manager.start({
+            cwd,
+            prompt,
+            model: args.model,
+            label: args.label,
+            background: args.background,
+            signal: exec.signal,
+          })
+          return serializeTurnOutcome('start', outcome)
+        }
+        case 'followup': {
+          const sessionId = requireNonEmpty(args.session_id, 'session_id', 'followup')
+          const prompt = requireNonEmpty(args.prompt, 'prompt', 'followup')
+          const outcome = await manager.followup({
+            sessionId,
+            prompt,
+            model: args.model,
+            background: args.background,
+            signal: exec.signal,
+          })
+          return serializeTurnOutcome('followup', outcome)
+        }
+        case 'steer': {
+          const sessionId = requireNonEmpty(args.session_id, 'session_id', 'steer')
+          const prompt = requireNonEmpty(args.prompt, 'prompt', 'steer')
+          const outcome = await manager.steer({
+            sessionId,
+            prompt,
+            model: args.model,
+            background: args.background,
+            signal: exec.signal,
+          })
+          return serializeTurnOutcome('steer', outcome)
+        }
+        case 'status': {
+          const sessionId = requireNonEmpty(args.session_id, 'session_id', 'status')
+          const snap = await manager.getStatus(sessionId)
+          return serializeSnapshot('status', snap)
+        }
+        case 'list': {
+          const sessions = await manager.listSessions()
+          return {
+            action: 'list',
+            sessions: sessions.map(s => ({
+              sessionId: s.sessionId,
+              state: s.state,
+              cwd: s.cwd,
+              ...(s.label ? { label: s.label } : {}),
+              ...(s.model ? { model: s.model } : {}),
+              updatedAt: s.updatedAt,
+            })),
+          }
+        }
+        case 'stop': {
+          const sessionId = requireNonEmpty(args.session_id, 'session_id', 'stop')
+          await manager.stop(sessionId, exec.signal)
+          return {
+            action: 'stop',
+            sessionId,
+            state: 'idle',
+          }
+        }
+      }
+    },
+  }
+}
+
+function parseArgs(raw: unknown): OpenCodeToolArgs {
+  if (!raw || typeof raw !== 'object') {
+    throw new Error('dsh-subagent-opencode: tool arguments must be an object')
+  }
+  const obj = raw as Record<string, unknown>
+  const action = obj.action
+  if (
+    action !== 'start'
+    && action !== 'followup'
+    && action !== 'steer'
+    && action !== 'status'
+    && action !== 'list'
+    && action !== 'stop'
+  ) {
+    throw new Error(`dsh-subagent-opencode: unsupported action "${String(action)}"`)
+  }
+  return {
+    action,
+    ...(typeof obj.session_id === 'string' ? { session_id: obj.session_id } : {}),
+    ...(typeof obj.prompt === 'string' ? { prompt: obj.prompt } : {}),
+    ...(typeof obj.model === 'string' ? { model: obj.model } : {}),
+    ...(typeof obj.label === 'string' ? { label: obj.label } : {}),
+    ...(typeof obj.background === 'boolean' ? { background: obj.background } : {}),
+  }
+}
+
+function requireNonEmpty(value: string | undefined, field: string, action: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`dsh-subagent-opencode: "${field}" is required for action "${action}"`)
+  }
+  return value.trim()
+}
+
+function serializeTurnOutcome(action: OpenCodeToolAction, outcome: TurnOutcome): Record<string, unknown> {
+  return {
+    action,
+    sessionId: outcome.sessionId,
+    state: outcome.state,
+    background: outcome.background,
+    output: outcome.output,
+    toolSummary: outcome.toolTraces.slice(-10).map(t => ({
+      tool: t.tool,
+      status: t.status,
+      ...(t.summary ? { summary: t.summary } : {}),
+    })),
+    lspDiagnostics: outcome.lspDiagnostics.slice(-10),
+  }
+}
+
+function serializeSnapshot(action: OpenCodeToolAction, snap: SessionStatusSnapshot): Record<string, unknown> {
+  return {
+    action,
+    sessionId: snap.sessionId,
+    state: snap.state,
+    cwd: snap.cwd,
+    ...(snap.label ? { label: snap.label } : {}),
+    ...(snap.model ? { model: snap.model } : {}),
+    output: snap.lastOutput,
+    ...(snap.lastError ? { error: snap.lastError } : {}),
+    toolSummary: snap.toolTraces.slice(-10).map(t => ({
+      tool: t.tool,
+      status: t.status,
+      ...(t.summary ? { summary: t.summary } : {}),
+    })),
+    lspDiagnostics: snap.lspDiagnostics.slice(-10),
+  }
+}
+
+function renderToolValue(value: unknown): string {
+  if (!value || typeof value !== 'object') return String(value ?? '')
+  const rec = value as Record<string, unknown>
+  const action = String(rec.action ?? '')
+
+  if (action === 'list') {
+    const list = Array.isArray(rec.sessions) ? rec.sessions : []
+    if (list.length === 0) return 'No OpenCode sessions recorded.'
+    return list
+      .map(item => {
+        const s = item as Record<string, unknown>
+        return `- ${String(s.sessionId)} [${String(s.state)}]${s.label ? ` (${String(s.label)})` : ''} cwd=${String(s.cwd)}`
+      })
+      .join('\n')
+  }
+
+  if (action === 'stop') {
+    return `Stopped OpenCode session ${String(rec.sessionId)}.`
+  }
+
+  const lines: string[] = [
+    `OpenCode session: ${String(rec.sessionId ?? '')} (state: ${String(rec.state ?? 'unknown')})`,
+  ]
+  if (rec.background === true) {
+    lines.push('Running in background. Call `opencode` with `action: "status"` to check progress or `action: "steer"` to redirect.')
+  }
+  if (typeof rec.output === 'string' && rec.output.length > 0) {
+    lines.push('', rec.output)
+  }
+  if (typeof rec.error === 'string' && rec.error.length > 0) {
+    lines.push('', `Error: ${rec.error}`)
+  }
+
+  const tools = Array.isArray(rec.toolSummary) ? rec.toolSummary : []
+  if (tools.length > 0) {
+    lines.push(
+      '',
+      'Recent tool activity:',
+      ...tools.map(item => {
+        const t = item as Record<string, unknown>
+        return `- ${String(t.tool)} [${String(t.status)}]${t.summary ? `: ${String(t.summary)}` : ''}`
+      }),
+    )
+  }
+
+  const diags = Array.isArray(rec.lspDiagnostics) ? rec.lspDiagnostics : []
+  if (diags.length > 0) {
+    lines.push(
+      '',
+      'LSP diagnostics:',
+      ...diags.map(item => {
+        const d = item as Record<string, unknown>
+        return `- ${String(d.file)}${d.line !== undefined ? `:${String(d.line)}` : ''} [${String(d.severity)}] ${String(d.message)}`
+      }),
+    )
+  }
+
+  return lines.join('\n')
+}

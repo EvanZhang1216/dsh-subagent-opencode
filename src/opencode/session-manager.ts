@@ -1,0 +1,480 @@
+/**
+ * Continuable OpenCode session manager with:
+ * - Persistent session index on disk (enabling cold resume across DSH restarts)
+ * - Per-session serialized state machine (`idle` | `running` | `steering` | `error`)
+ * - Safe `steer` flow: abort -> confirm idle (or recover server) -> send steering prompt
+ * - Bounded tool trace and LSP diagnostic summaries for concise parent reporting
+ */
+
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import type { DshLogger } from '../dsh-adapter/index.js'
+import {
+  OpenCodeClient,
+  type OpenCodeDiagnosticEntry,
+  type OpenCodeEvent,
+  type OpenCodeToolTrace,
+} from './client.js'
+import type { OpenCodeServerManager } from './server.js'
+
+export type SessionState = 'idle' | 'running' | 'steering' | 'error'
+
+export interface PersistedSessionRecord {
+  readonly sessionId: string
+  readonly cwd: string
+  readonly model?: string | undefined
+  readonly label?: string | undefined
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+export interface SessionStatusSnapshot {
+  readonly sessionId: string
+  readonly state: SessionState
+  readonly cwd: string
+  readonly model?: string | undefined
+  readonly label?: string | undefined
+  readonly lastOutput: string
+  readonly lastError?: string | undefined
+  readonly toolTraces: readonly OpenCodeToolTrace[]
+  readonly lspDiagnostics: readonly OpenCodeDiagnosticEntry[]
+  readonly updatedAt: number
+}
+
+export interface StartSessionInput {
+  readonly cwd: string
+  readonly prompt: string
+  readonly model?: string | undefined
+  readonly label?: string | undefined
+  readonly background?: boolean | undefined
+  readonly signal?: AbortSignal | undefined
+}
+
+export interface FollowupSessionInput {
+  readonly sessionId: string
+  readonly prompt: string
+  readonly model?: string | undefined
+  readonly background?: boolean | undefined
+  readonly signal?: AbortSignal | undefined
+}
+
+export interface SteerSessionInput {
+  readonly sessionId: string
+  readonly prompt: string
+  readonly model?: string | undefined
+  readonly background?: boolean | undefined
+  readonly signal?: AbortSignal | undefined
+}
+
+export interface TurnOutcome {
+  readonly sessionId: string
+  readonly state: SessionState
+  readonly output: string
+  readonly background: boolean
+  readonly toolTraces: readonly OpenCodeToolTrace[]
+  readonly lspDiagnostics: readonly OpenCodeDiagnosticEntry[]
+}
+
+interface LiveSession {
+  record: PersistedSessionRecord
+  state: SessionState
+  lastOutput: string
+  lastError?: string | undefined
+  toolTraces: OpenCodeToolTrace[]
+  lspDiagnostics: OpenCodeDiagnosticEntry[]
+  activeAbort?: AbortController | undefined
+  activeTurnPromise?: Promise<void> | undefined
+}
+
+const MAX_TOOL_TRACES = 20
+const MAX_DIAGNOSTICS = 20
+
+export interface SessionManagerOptions {
+  readonly stateDir: string
+  readonly defaultModel?: string | undefined
+  readonly steerAbortGraceMs: number
+  readonly sseWatchdogMs: number
+}
+
+export class OpenCodeSessionManager {
+  private readonly sessions = new Map<string, LiveSession>()
+  private readonly indexPath: string
+  private loaded = false
+  private eventStreamAbort: AbortController | undefined
+
+  constructor(
+    private readonly server: OpenCodeServerManager,
+    private readonly logger: DshLogger,
+    private readonly options: SessionManagerOptions,
+  ) {
+    this.indexPath = path.join(path.resolve(options.stateDir), 'sessions.json')
+  }
+
+  async start(input: StartSessionInput): Promise<TurnOutcome> {
+    await this.ensureIndexLoaded()
+    const client = await this.server.ensureStarted(input.cwd, input.signal)
+    this.ensureEventStream(client)
+
+    const created = await client.createSession({
+      directory: input.cwd,
+      ...(input.label ? { title: input.label } : {}),
+      ...(input.signal ? { signal: input.signal } : {}),
+    })
+
+    const now = Date.now()
+    const record: PersistedSessionRecord = {
+      sessionId: created.id,
+      cwd: input.cwd,
+      model: input.model ?? this.options.defaultModel,
+      label: input.label,
+      createdAt: now,
+      updatedAt: now,
+    }
+
+    const live: LiveSession = {
+      record,
+      state: 'idle',
+      lastOutput: '',
+      toolTraces: [],
+      lspDiagnostics: [],
+    }
+    this.sessions.set(created.id, live)
+    await this.persistIndex()
+
+    return this.executeTurn(live, client, input.prompt, record.model, input.background === true, input.signal)
+  }
+
+  async followup(input: FollowupSessionInput): Promise<TurnOutcome> {
+    await this.ensureIndexLoaded()
+    const live = await this.requireSession(input.sessionId)
+
+    if (live.state === 'running' || live.state === 'steering') {
+      throw new Error(
+        `Session "${input.sessionId}" is currently ${live.state}. `
+        + 'Use action "steer" to safely redirect an in-flight turn or "status" to inspect progress.',
+      )
+    }
+
+    const client = await this.ensureColdResumed(live, input.signal)
+    const model = input.model ?? live.record.model ?? this.options.defaultModel
+    return this.executeTurn(live, client, input.prompt, model, input.background === true, input.signal)
+  }
+
+  /**
+   * Safe steer: never blindly calls `prompt_async` into an active tool execution.
+   * Instead: abort active turn -> wait for quiescence (or force server recovery) -> run steering prompt.
+   */
+  async steer(input: SteerSessionInput): Promise<TurnOutcome> {
+    await this.ensureIndexLoaded()
+    const live = await this.requireSession(input.sessionId)
+    const previousState = live.state
+    live.state = 'steering'
+
+    let client = await this.ensureColdResumed(live, input.signal)
+
+    if (previousState === 'running' || live.activeTurnPromise) {
+      live.activeAbort?.abort()
+      try {
+        await client.abort(live.record.sessionId, live.record.cwd, input.signal)
+      } catch (error: unknown) {
+        this.logger.warn('dsh-subagent-opencode: abort before steer returned error: %o', error)
+      }
+
+      const settled = await waitForPromiseWithTimeout(
+        live.activeTurnPromise ?? Promise.resolve(),
+        this.options.steerAbortGraceMs,
+      )
+
+      if (!settled) {
+        // Recover from known OpenCode stuck-abort edge case by recycling the managed server.
+        this.logger.warn(
+          `dsh-subagent-opencode: session "${live.record.sessionId}" did not settle after abort; recycling server for cold resume`,
+        )
+        client = await this.server.restart(live.record.cwd, input.signal)
+        this.ensureEventStream(client)
+      }
+    }
+
+    const model = input.model ?? live.record.model ?? this.options.defaultModel
+    return this.executeTurn(live, client, input.prompt, model, input.background === true, input.signal)
+  }
+
+  async getStatus(sessionId: string): Promise<SessionStatusSnapshot> {
+    await this.ensureIndexLoaded()
+    const live = await this.requireSession(sessionId)
+    return {
+      sessionId: live.record.sessionId,
+      state: live.state,
+      cwd: live.record.cwd,
+      model: live.record.model,
+      label: live.record.label,
+      lastOutput: live.lastOutput,
+      lastError: live.lastError,
+      toolTraces: [...live.toolTraces],
+      lspDiagnostics: [...live.lspDiagnostics],
+      updatedAt: live.record.updatedAt,
+    }
+  }
+
+  async listSessions(): Promise<readonly SessionStatusSnapshot[]> {
+    await this.ensureIndexLoaded()
+    return [...this.sessions.values()].map(live => ({
+      sessionId: live.record.sessionId,
+      state: live.state,
+      cwd: live.record.cwd,
+      model: live.record.model,
+      label: live.record.label,
+      lastOutput: live.lastOutput,
+      lastError: live.lastError,
+      toolTraces: [...live.toolTraces],
+      lspDiagnostics: [...live.lspDiagnostics],
+      updatedAt: live.record.updatedAt,
+    }))
+  }
+
+  async stop(sessionId: string, signal?: AbortSignal): Promise<void> {
+    await this.ensureIndexLoaded()
+    const live = this.sessions.get(sessionId)
+    if (!live) return
+
+    live.activeAbort?.abort()
+    try {
+      const client = await this.server.ensureStarted(live.record.cwd, signal)
+      await client.abort(sessionId, live.record.cwd, signal)
+    } catch {
+      // Best-effort remote abort.
+    }
+    live.state = 'idle'
+    live.record = { ...live.record, updatedAt: Date.now() }
+    await this.persistIndex()
+  }
+
+  async dispose(): Promise<void> {
+    this.eventStreamAbort?.abort()
+    this.eventStreamAbort = undefined
+    for (const live of this.sessions.values()) {
+      live.activeAbort?.abort()
+    }
+    await this.server.dispose()
+  }
+
+  private async executeTurn(
+    live: LiveSession,
+    client: OpenCodeClient,
+    prompt: string,
+    model: string | undefined,
+    background: boolean,
+    callerSignal?: AbortSignal,
+  ): Promise<TurnOutcome> {
+    const turnAbort = new AbortController()
+    live.activeAbort = turnAbort
+    live.state = 'running'
+    live.lastError = undefined
+
+    const forwardAbort = () => turnAbort.abort()
+    callerSignal?.addEventListener('abort', forwardAbort, { once: true })
+
+    let runPromise: Promise<void> | undefined
+    runPromise = (async () => {
+      try {
+        const res = await client.prompt(live.record.sessionId, {
+          text: prompt,
+          model,
+          directory: live.record.cwd,
+          signal: turnAbort.signal,
+        })
+        live.lastOutput = res.text
+        live.state = 'idle'
+      } catch (error: unknown) {
+        if (turnAbort.signal.aborted) {
+          live.state = 'idle'
+        } else {
+          live.state = 'error'
+          live.lastError = error instanceof Error ? error.message : String(error)
+        }
+        if (!background) throw error
+      } finally {
+        callerSignal?.removeEventListener('abort', forwardAbort)
+        if (live.activeAbort === turnAbort) live.activeAbort = undefined
+        if (live.activeTurnPromise === runPromise) live.activeTurnPromise = undefined
+        live.record = { ...live.record, model, updatedAt: Date.now() }
+        await this.persistIndex().catch(() => undefined)
+      }
+    })()
+
+    live.activeTurnPromise = runPromise
+
+    if (background) {
+      return {
+        sessionId: live.record.sessionId,
+        state: live.state,
+        output: '',
+        background: true,
+        toolTraces: [...live.toolTraces],
+        lspDiagnostics: [...live.lspDiagnostics],
+      }
+    }
+
+    await runPromise
+    return {
+      sessionId: live.record.sessionId,
+      state: live.state,
+      output: live.lastOutput,
+      background: false,
+      toolTraces: [...live.toolTraces],
+      lspDiagnostics: [...live.lspDiagnostics],
+    }
+  }
+
+  private async ensureColdResumed(
+    live: LiveSession,
+    signal?: AbortSignal,
+  ): Promise<OpenCodeClient> {
+    const client = await this.server.ensureStarted(live.record.cwd, signal)
+    this.ensureEventStream(client)
+    const remote = await client.getSession(live.record.sessionId, live.record.cwd, signal)
+    if (!remote) {
+      throw new Error(
+        `OpenCode session "${live.record.sessionId}" is no longer available on server (cannot cold-resume).`,
+      )
+    }
+    return client
+  }
+
+  private ensureEventStream(client: OpenCodeClient): void {
+    if (this.eventStreamAbort && !this.eventStreamAbort.signal.aborted) return
+    const controller = new AbortController()
+    this.eventStreamAbort = controller
+
+    void client
+      .subscribeEvents({
+        signal: controller.signal,
+        watchdogMs: this.options.sseWatchdogMs,
+        onEvent: event => this.handleEvent(event),
+        onWatchdogTimeout: () => {
+          this.logger.debug?.('dsh-subagent-opencode: SSE watchdog tick')
+        },
+      })
+      .catch(() => {
+        // Stream ends cleanly on dispose/restart; next turn re-subscribes automatically.
+      })
+      .finally(() => {
+        if (this.eventStreamAbort === controller) {
+          this.eventStreamAbort = undefined
+        }
+      })
+  }
+
+  private handleEvent(event: OpenCodeEvent): void {
+    const props = event.properties ?? {}
+    const sessionId = extractSessionId(props)
+    if (!sessionId) return
+    const live = this.sessions.get(sessionId)
+    if (!live) return
+
+    if (event.type.includes('tool') || props.type === 'tool') {
+      const toolName = String(props.tool ?? props.name ?? 'tool')
+      const rawStatus = String(props.status ?? 'running')
+      const status: OpenCodeToolTrace['status'] =
+        rawStatus === 'completed' || rawStatus === 'done'
+          ? 'completed'
+          : rawStatus === 'error' || rawStatus === 'failed'
+            ? 'error'
+            : 'running'
+      const summary = typeof props.title === 'string'
+        ? props.title
+        : typeof props.summary === 'string'
+          ? props.summary
+          : undefined
+      live.toolTraces.push({
+        tool: toolName,
+        status,
+        ...(summary ? { summary: summary.slice(0, 160) } : {}),
+        timestamp: Date.now(),
+      })
+      if (live.toolTraces.length > MAX_TOOL_TRACES) {
+        live.toolTraces.splice(0, live.toolTraces.length - MAX_TOOL_TRACES)
+      }
+      return
+    }
+
+    if (event.type.includes('diagnostic') || event.type.includes('lsp')) {
+      const diagnostics = Array.isArray(props.diagnostics) ? props.diagnostics : [props]
+      for (const item of diagnostics) {
+        if (!item || typeof item !== 'object') continue
+        const rec = item as Record<string, unknown>
+        if (typeof rec.message !== 'string') continue
+        live.lspDiagnostics.push({
+          file: String(rec.file ?? rec.uri ?? 'unknown'),
+          severity: String(rec.severity ?? 'error'),
+          message: rec.message.slice(0, 200),
+          ...(typeof rec.line === 'number' ? { line: rec.line } : {}),
+        })
+      }
+      if (live.lspDiagnostics.length > MAX_DIAGNOSTICS) {
+        live.lspDiagnostics.splice(0, live.lspDiagnostics.length - MAX_DIAGNOSTICS)
+      }
+    }
+  }
+
+  private async requireSession(sessionId: string): Promise<LiveSession> {
+    const live = this.sessions.get(sessionId)
+    if (!live) {
+      throw new Error(`Unknown OpenCode session "${sessionId}". Start one first with action "start".`)
+    }
+    return live
+  }
+
+  private async ensureIndexLoaded(): Promise<void> {
+    if (this.loaded) return
+    this.loaded = true
+    try {
+      const raw = await fs.readFile(this.indexPath, 'utf8')
+      const parsed = JSON.parse(raw) as PersistedSessionRecord[]
+      if (Array.isArray(parsed)) {
+        for (const rec of parsed) {
+          if (rec && typeof rec.sessionId === 'string' && typeof rec.cwd === 'string') {
+            this.sessions.set(rec.sessionId, {
+              record: rec,
+              state: 'idle',
+              lastOutput: '',
+              toolTraces: [],
+              lspDiagnostics: [],
+            })
+          }
+        }
+      }
+    } catch {
+      // First run or no persisted index yet.
+    }
+  }
+
+  private async persistIndex(): Promise<void> {
+    const records = [...this.sessions.values()].map(s => s.record)
+    await fs.mkdir(path.dirname(this.indexPath), { recursive: true })
+    await fs.writeFile(this.indexPath, `${JSON.stringify(records, null, 2)}\n`, 'utf8')
+  }
+}
+
+function extractSessionId(props: Record<string, unknown>): string | undefined {
+  if (typeof props.sessionID === 'string') return props.sessionID
+  if (typeof props.sessionId === 'string') return props.sessionId
+  const part = props.part as Record<string, unknown> | undefined
+  if (part && typeof part.sessionID === 'string') return part.sessionID
+  return undefined
+}
+
+async function waitForPromiseWithTimeout(promise: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      promise.then(() => true, () => true),
+      new Promise<boolean>(resolve => {
+        timer = setTimeout(() => resolve(false), ms)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}

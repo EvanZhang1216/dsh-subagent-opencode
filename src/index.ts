@@ -1,0 +1,174 @@
+/**
+ * DeepSeek Harness (dsh) Cordis plugin entry for `dsh-subagent-opencode`.
+ *
+ * IMPORTANT: Uses named exports ONLY (no `export default`), matching DSH's
+ * Cordis loader contract so `name`, `inject`, and `Config` metadata are preserved.
+ *
+ * @module dsh-subagent-opencode
+ */
+
+import type { DshContext } from './dsh-adapter/index.js'
+import {
+  defaultStateDir,
+  OpenCodeServerManager,
+  OpenCodeSessionManager,
+  type OpenCodeProviderOverride,
+} from './opencode/index.js'
+import { OpenCodeSubagentProvider } from './subagent/provider.js'
+import { createOpenCodeTool } from './tools/opencode-tool.js'
+
+export const name = 'subagent-opencode'
+
+export const inject = {
+  required: ['tools', 'subprocess'] as const,
+  optional: ['subagents', 'credentials'] as const,
+}
+
+export interface Config {
+  /** Optional explicit path to the `opencode` executable; defaults to `PATH` lookup. */
+  executablePath?: string
+  /** Default model in `provider/model-id` syntax (e.g. `anthropic/claude-sonnet-4-6`). */
+  defaultModel?: string
+  /** Optional provider / custom gateway & credential forwarding settings. */
+  provider?: OpenCodeProviderOverride
+  /** When false (default), isolates XDG config home so `~/.config/opencode` does not pollute runs. */
+  inheritUserConfig?: boolean
+  /** Persistent state directory for isolated OpenCode data and session index. */
+  stateDir?: string
+  /** Name of the Track A multi-action tool registered on `ctx.tools` (default: `opencode`). */
+  toolName?: string
+  /** Whether to also register the Track B one-shot provider on `ctx.subagents` (default: `true`). */
+  enableSubagentProvider?: boolean
+  /** Provider name on `ctx.subagents` when Track B is enabled (default: `opencode`). */
+  providerName?: string
+  /** Loopback bind hostname for `opencode serve` (default: `127.0.0.1`). */
+  hostname?: string
+  /** Optional fixed port for `opencode serve`; omitted picks a free ephemeral port. */
+  port?: number
+  /** Server startup readiness timeout in milliseconds (default: `15000`). */
+  startupTimeoutMs?: number
+  /** Subprocess termination grace in milliseconds (default: `3000`). */
+  disposeGraceMs?: number
+  /** Grace window to confirm abort quiescence before recycling server during `steer` (default: `4000`). */
+  steerAbortGraceMs?: number
+  /** SSE inactivity watchdog interval in milliseconds (default: `30000`). */
+  sseWatchdogMs?: number
+  /** Optional cooperative tool timeout budget in milliseconds. */
+  turnTimeoutMs?: number
+  /** Extra explicit environment variables forwarded to the child process. */
+  env?: Record<string, string>
+  /** Optional externally-managed OpenCode server URL (for testing or remote dev). */
+  externalServerUrl?: string
+}
+
+export interface ResolvedPluginConfig {
+  readonly executablePath?: string | undefined
+  readonly defaultModel?: string | undefined
+  readonly provider?: OpenCodeProviderOverride | undefined
+  readonly inheritUserConfig: boolean
+  readonly stateDir: string
+  readonly toolName: string
+  readonly enableSubagentProvider: boolean
+  readonly providerName: string
+  readonly hostname: string
+  readonly port?: number | undefined
+  readonly startupTimeoutMs: number
+  readonly disposeGraceMs: number
+  readonly steerAbortGraceMs: number
+  readonly sseWatchdogMs: number
+  readonly turnTimeoutMs?: number | undefined
+  readonly env: Readonly<Record<string, string>>
+  readonly externalServerUrl?: string | undefined
+}
+
+export function resolveConfig(raw: Config = {}): ResolvedPluginConfig {
+  return {
+    executablePath: raw.executablePath,
+    defaultModel: raw.defaultModel,
+    provider: raw.provider,
+    inheritUserConfig: raw.inheritUserConfig ?? false,
+    stateDir: raw.stateDir ?? defaultStateDir(),
+    toolName: raw.toolName && raw.toolName.trim().length > 0 ? raw.toolName.trim() : 'opencode',
+    enableSubagentProvider: raw.enableSubagentProvider ?? true,
+    providerName: raw.providerName && raw.providerName.trim().length > 0 ? raw.providerName.trim() : 'opencode',
+    hostname: raw.hostname ?? '127.0.0.1',
+    port: raw.port,
+    startupTimeoutMs: assertPositive('startupTimeoutMs', raw.startupTimeoutMs ?? 15_000),
+    disposeGraceMs: assertPositive('disposeGraceMs', raw.disposeGraceMs ?? 3_000),
+    steerAbortGraceMs: assertPositive('steerAbortGraceMs', raw.steerAbortGraceMs ?? 4_000),
+    sseWatchdogMs: assertPositive('sseWatchdogMs', raw.sseWatchdogMs ?? 30_000),
+    turnTimeoutMs: raw.turnTimeoutMs !== undefined ? assertPositive('turnTimeoutMs', raw.turnTimeoutMs) : undefined,
+    env: raw.env ?? {},
+    externalServerUrl: raw.externalServerUrl,
+  }
+}
+
+export function apply(ctx: DshContext, rawConfig: Config = {}): () => void {
+  const config = resolveConfig(rawConfig)
+
+  const server = new OpenCodeServerManager(ctx, {
+    executablePath: config.executablePath,
+    defaultModel: config.defaultModel,
+    provider: config.provider,
+    inheritUserConfig: config.inheritUserConfig,
+    stateDir: config.stateDir,
+    hostname: config.hostname,
+    port: config.port,
+    startupTimeoutMs: config.startupTimeoutMs,
+    disposeGraceMs: config.disposeGraceMs,
+    env: config.env,
+    externalServerUrl: config.externalServerUrl,
+  })
+
+  const manager = new OpenCodeSessionManager(server, ctx.logger, {
+    stateDir: config.stateDir,
+    defaultModel: config.defaultModel,
+    steerAbortGraceMs: config.steerAbortGraceMs,
+    sseWatchdogMs: config.sseWatchdogMs,
+  })
+
+  const disposers: Array<() => void> = []
+
+  // Track A (Primary): full continuable OpenCode tool on `ctx.tools`.
+  const toolDisposer = ctx.tools.register(
+    createOpenCodeTool(manager, {
+      toolName: config.toolName,
+      turnTimeoutMs: config.turnTimeoutMs,
+    }),
+  )
+  if (typeof toolDisposer === 'function') disposers.push(toolDisposer)
+
+  // Track B (Compatibility): standard one-shot provider on `ctx.subagents`.
+  if (config.enableSubagentProvider && ctx.subagents) {
+    const providerDisposer = ctx.subagents.registerProvider(
+      new OpenCodeSubagentProvider(config.providerName, manager, ctx.logger),
+    )
+    disposers.push(providerDisposer)
+  }
+
+  const cleanup = () => {
+    for (const dispose of disposers.splice(0)) {
+      try {
+        dispose()
+      } catch {
+        // Ignore individual teardown errors.
+      }
+    }
+    void manager.dispose()
+  }
+
+  ctx.effect?.(() => cleanup)
+  return cleanup
+}
+
+function assertPositive(field: string, value: number): number {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`dsh-subagent-opencode: ${field} must be a positive finite number`)
+  }
+  return value
+}
+
+export * from './dsh-adapter/index.js'
+export * from './opencode/index.js'
+export { OpenCodeSubagentProvider } from './subagent/provider.js'
+export { createOpenCodeTool, type OpenCodeToolAction, type OpenCodeToolArgs } from './tools/opencode-tool.js'
