@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "description": "Dual-track DeepSeek Harness (dsh) plugin integrating OpenCode as a continuable coding executor with LSP diagnostics, safe steer, cold resume, and standard subagent compatibility.",
   "type": "module",
+  "icon": "./icon.svg",
+  "publishConfig": {
+    "access": "public"
+  },
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "exports": {
@@ -10,11 +14,13 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./icon": "./icon.svg",
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml"
   },
   "files": [
     "dist",
+    "icon.svg",
     "cordis.patch.yml",
     "README.md",
     "README.zh.md",
