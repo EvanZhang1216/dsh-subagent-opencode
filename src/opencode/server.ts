@@ -35,7 +35,7 @@ export class OpenCodeServerManager {
   private disposed = false
 
   constructor(
-    private readonly ctx: Pick<DshContext, 'subprocess' | 'credentials' | 'logger'>,
+    private readonly ctx: Pick<DshContext, 'subprocess' | 'credentials' | 'get' | 'logger'>,
     private readonly options: OpenCodeServerOptions,
   ) {}
 

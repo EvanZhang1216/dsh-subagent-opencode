@@ -56,26 +56,40 @@ export function assertUsableCwd(rawCwd: string): string {
 }
 
 /**
- * Resolve a secret/credential by env-var name via DSH's credentials seam first,
- * falling back to ambient `process.env` when explicitly configured by the user.
+ * Resolve a secret/credential by env-var name via DSH's optional `credentials`
+ * seam first (always using `ctx.get('credentials')` so Cordis never throws
+ * `cannot get property "credentials" without inject`), falling back to ambient
+ * `process.env` when explicitly configured by the user.
  */
 export async function resolveCredential(
-  ctx: Pick<DshContext, 'credentials'>,
+  ctx: Pick<DshContext, 'credentials' | 'get'>,
   envName: string,
 ): Promise<string | undefined> {
   const name = envName.trim()
   if (!name) return undefined
 
-  const credService = ctx.credentials
+  const credService = typeof ctx.get === 'function'
+    ? ctx.get<DshContext['credentials']>('credentials')
+    : ctx.credentials
+
   if (credService) {
-    const viaResolve = await credService.resolve?.(name)
-    if (typeof viaResolve === 'string' && viaResolve.length > 0) return viaResolve
-    const viaGet = await credService.get?.(name)
-    if (typeof viaGet === 'string' && viaGet.length > 0) return viaGet
+    const viaResolve = unwrapCredentialValue(await credService.resolve?.(name))
+    if (viaResolve) return viaResolve
+    const viaGet = unwrapCredentialValue(await credService.get?.(name))
+    if (viaGet) return viaGet
   }
 
   const fromEnv = process.env[name]
   return typeof fromEnv === 'string' && fromEnv.length > 0 ? fromEnv : undefined
+}
+
+function unwrapCredentialValue(raw: unknown): string | undefined {
+  if (typeof raw === 'string' && raw.length > 0) return raw
+  if (raw && typeof raw === 'object') {
+    const val = (raw as { value?: unknown }).value
+    if (typeof val === 'string' && val.length > 0) return val
+  }
+  return undefined
 }
 
 /**

@@ -55,7 +55,7 @@ export function defaultStateDir(): string {
  * Tools run headlessly with full auto-approval (`permission: "allow"`).
  */
 export async function buildOpenCodeEnvironment(
-  ctx: Pick<DshContext, 'credentials'>,
+  ctx: Pick<DshContext, 'credentials' | 'get'>,
   options: OpenCodeRuntimeConfigOptions,
 ): Promise<BuiltOpenCodeEnvironment> {
   const rootDir = path.resolve(options.stateDir)

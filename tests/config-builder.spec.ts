@@ -14,10 +14,15 @@ test('buildOpenCodeEnvironment isolates XDG dirs by default and never writes raw
   try {
     const built = await buildOpenCodeEnvironment(
       {
-        credentials: {
-          async resolve(name: string) {
-            return name === 'CUSTOM_GATEWAY_KEY' ? 'sk-super-secret-value' : undefined
-          },
+        get<T>(key: string) {
+          if (key !== 'credentials') return undefined
+          return {
+            async resolve(name: string) {
+              return name === 'CUSTOM_GATEWAY_KEY'
+                ? { value: 'sk-super-secret-value', source: 'file' }
+                : undefined
+            },
+          } as T
         },
       },
       {

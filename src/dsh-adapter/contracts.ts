@@ -132,9 +132,14 @@ export interface DshSubagentsService {
   registerProvider(provider: DshSubagentProvider): () => void
 }
 
+export interface DshResolvedCredential {
+  readonly value: string
+  readonly source?: string
+}
+
 export interface DshCredentialsService {
-  resolve?(name: string): Promise<string | undefined> | string | undefined
-  get?(name: string): Promise<string | undefined> | string | undefined
+  resolve?(name: string): Promise<string | DshResolvedCredential | undefined> | string | DshResolvedCredential | undefined
+  get?(name: string): Promise<string | DshResolvedCredential | undefined> | string | DshResolvedCredential | undefined
 }
 
 export interface DshContext {
