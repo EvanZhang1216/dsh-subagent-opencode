@@ -87,40 +87,31 @@ curl -fsSL https://opencode.ai/install | bash
 npm i -g opencode-ai
 ```
 
-### 2. Install Plugin in DeepSeek Harness
+### 2. Install Plugin in DeepSeek Harness (Zero Config!)
 
 ```bash
 dsh plugin add dsh-subagent-opencode
 ```
 
-Or install directly from GitHub:
+That's it! Restart DSH and start coding — **`dsh-subagent-opencode` automatically detects and reuses your existing DSH `DEEPSEEK_API_KEY` with `deepseek/deepseek-flash`**, with **zero YAML editing required**.
 
-```bash
-dsh plugin add github:EvanZhang1216/dsh-subagent-opencode
-```
+### 3. Optional: Switch Models or Custom Gateways (`cordis.patch.yml`)
 
-### 3. Configure in `cordis.patch.yml`
+Only needed if you want to override the default model (e.g. Claude / OpenAI / custom gateway) or inherit your local `opencode auth login` settings:
 
 ```yaml
-- insert:
-    - id: subagent-opencode
-      name: 'dsh-subagent-opencode'
-      config:
-        defaultModel: 'anthropic/claude-sonnet-4-6'
-        inheritUserConfig: false
-        enableSubagentProvider: true
-        provider:
-          id: 'anthropic'
-          apiKeyEnv: 'ANTHROPIC_API_KEY'
-          # Optional custom OpenAI/Anthropic compatible gateway:
-          # baseURL: 'https://your-gateway.example.com/v1'
-          # npm: '@ai-sdk/openai-compatible'
-    - id: tool-subagent-opencode
-      name: '@deepseek-ai/dsh-tool-subagent'
-      config:
-        provider: opencode
-        toolName: subagent_opencode
-        maxDepth: provider-managed
+- id: subagent-opencode
+  name: 'dsh-subagent-opencode'
+  config:
+    defaultModel: 'anthropic/claude-sonnet-4-6'
+    delegationMode: 'prefer' # 'prefer' | 'aggressive' | 'passive'
+    inheritUserConfig: false # set true to reuse `opencode auth login`
+    provider:
+      id: 'anthropic'
+      apiKeyEnv: 'ANTHROPIC_API_KEY'
+      # Optional custom OpenAI/Anthropic compatible gateway:
+      # baseURL: 'https://your-gateway.example.com/v1'
+      # npm: '@ai-sdk/openai-compatible'
 ```
 
 ---

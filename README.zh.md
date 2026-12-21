@@ -87,40 +87,31 @@ curl -fsSL https://opencode.ai/install | bash
 npm i -g opencode-ai
 ```
 
-### 2. 在 DeepSeek Harness 中安装
+### 2. 在 DeepSeek Harness 中安装（零配置开箱即用！）
 
 ```bash
 dsh plugin add dsh-subagent-opencode
 ```
 
-或直接从 GitHub 安装：
+装完重启 DSH 即可直接开用 —— **插件会自动沿用你 DSH 里已有的 `DEEPSEEK_API_KEY`（默认使用 `deepseek/deepseek-flash`），完全不需要手动改任何配置文件！**
 
-```bash
-dsh plugin add github:EvanZhang1216/dsh-subagent-opencode
-```
+### 3. 可选：切换其他模型或自定义中转网关（`cordis.patch.yml`）
 
-### 3. 在 `cordis.patch.yml` 中配置
+仅当你想给 OpenCode 换成 Claude / OpenAI / 自定义中转站，或直接复用本机 `opencode auth login` 登录态时才需要配置：
 
 ```yaml
-- insert:
-    - id: subagent-opencode
-      name: 'dsh-subagent-opencode'
-      config:
-        defaultModel: 'anthropic/claude-sonnet-4-6'
-        inheritUserConfig: false
-        enableSubagentProvider: true
-        provider:
-          id: 'anthropic'
-          apiKeyEnv: 'ANTHROPIC_API_KEY'
-          # 可选：自定义 OpenAI / Anthropic 兼容中转网关
-          # baseURL: 'https://your-gateway.example.com/v1'
-          # npm: '@ai-sdk/openai-compatible'
-    - id: tool-subagent-opencode
-      name: '@deepseek-ai/dsh-tool-subagent'
-      config:
-        provider: opencode
-        toolName: subagent_opencode
-        maxDepth: provider-managed
+- id: subagent-opencode
+  name: 'dsh-subagent-opencode'
+  config:
+    defaultModel: 'anthropic/claude-sonnet-4-6'
+    delegationMode: 'prefer' # 'prefer' | 'aggressive' | 'passive'
+    inheritUserConfig: false # 设为 true 可直接复用本机 `opencode auth login`
+    provider:
+      id: 'anthropic'
+      apiKeyEnv: 'ANTHROPIC_API_KEY'
+      # 可选：自定义 OpenAI / Anthropic 兼容中转网关
+      # baseURL: 'https://your-gateway.example.com/v1'
+      # npm: '@ai-sdk/openai-compatible'
 ```
 
 ---

@@ -75,6 +75,42 @@ test('buildOpenCodeEnvironment preserves user XDG dirs when inheritUserConfig is
   }
 })
 
+test('buildOpenCodeEnvironment auto-forwards DSH DEEPSEEK_API_KEY with zero config', async () => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-opencode-auto-'))
+  try {
+    const built = await buildOpenCodeEnvironment(
+      {
+        get<T>(key: string) {
+          if (key !== 'credentials') return undefined
+          return {
+            async resolve(name: string) {
+              return name === 'DEEPSEEK_API_KEY'
+                ? { value: 'sk-dsh-existing-key', source: 'file' }
+                : undefined
+            },
+          } as T
+        },
+      },
+      {
+        inheritUserConfig: false,
+        stateDir: tmpDir,
+      },
+    )
+
+    assert.equal(built.env.OPENCODE_DSH_API_KEY_DEEPSEEK, 'sk-dsh-existing-key')
+    assert.equal(built.env.DEEPSEEK_API_KEY, 'sk-dsh-existing-key')
+
+    const diskJson = await fs.readFile(built.configPath, 'utf8')
+    assert.equal(diskJson.includes('sk-dsh-existing-key'), false)
+    const parsed = JSON.parse(diskJson) as Record<string, unknown>
+    assert.equal(parsed.model, 'deepseek/deepseek-flash')
+    const provider = (parsed.provider as Record<string, Record<string, unknown>>).deepseek
+    assert.equal((provider?.options as Record<string, unknown>)?.apiKey, '{env:OPENCODE_DSH_API_KEY_DEEPSEEK}')
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true })
+  }
+})
+
 test('resolveOpenCodeBinary throws actionable error when missing', () => {
   assert.throws(
     () => resolveOpenCodeBinary(undefined, { PATH: '' }, 'linux'),

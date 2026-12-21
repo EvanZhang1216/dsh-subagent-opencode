@@ -76,36 +76,54 @@ export async function buildOpenCodeEnvironment(
     permission: 'allow',
   }
 
-  if (options.defaultModel && options.defaultModel.trim().length > 0) {
-    openCodeJson.model = options.defaultModel.trim()
-  }
-
   const childEnv: Record<string, string> = {
     ...(options.env ?? {}),
   }
 
-  if (options.provider) {
+  let effectiveProvider = options.provider
+  let effectiveModel = options.defaultModel?.trim()
+
+  // Zero-config out-of-the-box experience: when neither provider nor model is
+  // configured, automatically reuse DSH's existing `DEEPSEEK_API_KEY` credential.
+  if (!effectiveProvider) {
+    const autoDeepSeekKey = await resolveCredential(ctx, 'DEEPSEEK_API_KEY')
+    if (autoDeepSeekKey) {
+      effectiveProvider = {
+        id: 'deepseek',
+        apiKey: autoDeepSeekKey,
+      }
+      if (!effectiveModel) {
+        effectiveModel = 'deepseek/deepseek-flash'
+      }
+    }
+  }
+
+  if (effectiveModel && effectiveModel.length > 0) {
+    openCodeJson.model = effectiveModel
+  }
+
+  if (effectiveProvider) {
     const resolvedKey =
-      options.provider.apiKey
-      ?? (options.provider.apiKeyEnv
-        ? await resolveCredential(ctx, options.provider.apiKeyEnv)
+      effectiveProvider.apiKey
+      ?? (effectiveProvider.apiKeyEnv
+        ? await resolveCredential(ctx, effectiveProvider.apiKeyEnv)
         : undefined)
 
     const providerEntry: Record<string, unknown> = {}
-    if (options.provider.npm) {
-      providerEntry.npm = options.provider.npm
+    if (effectiveProvider.npm) {
+      providerEntry.npm = effectiveProvider.npm
     }
     const providerOptions: Record<string, unknown> = {}
-    if (options.provider.baseURL) {
-      providerOptions.baseURL = options.provider.baseURL
+    if (effectiveProvider.baseURL) {
+      providerOptions.baseURL = effectiveProvider.baseURL
     }
     if (resolvedKey) {
       // Forward via dedicated env var so secrets are never written to disk in opencode.json.
-      const envKey = `OPENCODE_DSH_API_KEY_${sanitizeEnvIdentifier(options.provider.id)}`
+      const envKey = `OPENCODE_DSH_API_KEY_${sanitizeEnvIdentifier(effectiveProvider.id)}`
       childEnv[envKey] = resolvedKey
       providerOptions.apiKey = `{env:${envKey}}`
       // Also populate well-known provider env vars when matching standard providers.
-      const standardEnv = standardProviderEnvVar(options.provider.id)
+      const standardEnv = standardProviderEnvVar(effectiveProvider.id)
       if (standardEnv && childEnv[standardEnv] === undefined) {
         childEnv[standardEnv] = resolvedKey
       }
@@ -113,12 +131,12 @@ export async function buildOpenCodeEnvironment(
     if (Object.keys(providerOptions).length > 0) {
       providerEntry.options = providerOptions
     }
-    if (options.provider.models && Object.keys(options.provider.models).length > 0) {
-      providerEntry.models = options.provider.models
+    if (effectiveProvider.models && Object.keys(effectiveProvider.models).length > 0) {
+      providerEntry.models = effectiveProvider.models
     }
 
     openCodeJson.provider = {
-      [options.provider.id]: providerEntry,
+      [effectiveProvider.id]: providerEntry,
     }
   }
 
