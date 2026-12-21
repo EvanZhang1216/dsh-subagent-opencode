@@ -21,6 +21,7 @@ import type {
   SessionStatusSnapshot,
   TurnOutcome,
 } from '../opencode/index.js'
+import type { DelegationMode } from './prompt-guidance.js'
 
 export type OpenCodeToolAction = 'start' | 'followup' | 'steer' | 'status' | 'list' | 'stop'
 
@@ -38,16 +39,25 @@ export interface CreateOpenCodeToolOptions {
   readonly toolName: string
   readonly turnTimeoutMs?: number | undefined
   readonly ctx?: Pick<DshContext, 'get'> | undefined
+  readonly delegationMode?: DelegationMode | undefined
 }
 
 export function createOpenCodeTool(
   manager: OpenCodeSessionManager,
   options: CreateOpenCodeToolOptions,
 ): DshToolDefinition {
+  const mode = options.delegationMode ?? 'prefer'
+  const lead =
+    mode === 'aggressive'
+      ? 'Primary coding executor (use this for all code writing, multi-file edits, new modules/MCPs, refactoring, and test runs instead of manual step-by-step local edits).'
+      : mode === 'prefer'
+        ? 'Preferred high-execution coding engine (use this first for non-trivial code implementation, new modules/MCPs, multi-file edits, refactoring, and test suites).'
+        : 'Delegate coding and implementation tasks to OpenCode.'
+
   return {
     name: options.toolName,
     description:
-      'Delegate coding and implementation tasks to OpenCode (with built-in LSP diagnostics, file editing, and shell execution). '
+      `${lead} Powered by OpenCode with built-in LSP diagnostics, file editing, and shell execution in an isolated context. `
       + 'Supports multi-turn sessions (`start`, `followup`), safe mid-turn redirection (`steer`), progress inspection (`status`, `list`), and cancellation (`stop`).',
     parameters: {
       type: 'object',

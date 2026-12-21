@@ -116,3 +116,36 @@ test('formatSafeDiagnostic respects 4096-byte bound and sanitizes delimiters', (
   assert.equal(diag.includes('\n'), false)
   assert.match(diag, /^Subagent failure \(provider: opencode;/)
 })
+
+test('apply injects systemPrompt delegation guidance according to delegationMode', () => {
+  const sections: Array<{ name: string; order: number; text: string }> = []
+  const makeCtx = (): DshContext => ({
+    logger: { warn: () => undefined },
+    tools: { register: () => () => undefined },
+    subprocess: { spawn: () => { throw new Error('unused') } },
+    get<T>(key: string) {
+      if (key !== 'systemPrompt') return undefined
+      return {
+        section(entry: { name: string; order: number; text: string }) {
+          sections.push(entry)
+          return () => undefined
+        },
+      } as T
+    },
+  })
+
+  const d1 = apply(makeCtx(), { delegationMode: 'prefer' })
+  assert.equal(sections.length, 1)
+  assert.equal(sections[0]?.name, 'tool:opencode')
+  assert.match(sections[0]?.text ?? '', /Preferred Implementation Engine/)
+  d1()
+
+  const d2 = apply(makeCtx(), { delegationMode: 'aggressive' })
+  assert.equal(sections.length, 2)
+  assert.match(sections[1]?.text ?? '', /Mandatory Delegation Policy/)
+  d2()
+
+  const d3 = apply(makeCtx(), { delegationMode: 'passive' })
+  assert.equal(sections.length, 2)
+  d3()
+})

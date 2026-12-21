@@ -159,6 +159,7 @@ dsh plugin add github:EvanZhang1216/dsh-subagent-opencode
 | `inheritUserConfig` | `boolean` | `false` | 为 `false` 时隔离 `XDG_CONFIG_HOME` / `XDG_DATA_HOME`，避免本机配置干扰。 |
 | `stateDir` | `string` | `~/.dsh/plugins/dsh-subagent-opencode` | 隔离配置与持久化 `sessions.json` 存放目录。 |
 | `toolName` | `string` | `'opencode'` | 轨道 A 注册到 `ctx.tools` 的工具名称。 |
+| `delegationMode` | `'prefer' \| 'aggressive' \| 'passive'` | `'prefer'` | 控制向 `ctx.systemPrompt` 注入的委派引导强度：`'prefer'` 优先委派中大型编码/MCP/重构任务；`'aggressive'` 几乎全部编码强制委派；`'passive'` 不注入引导。 |
 | `enableSubagentProvider` | `boolean` | `true` | 是否同时启用轨道 B（注册到 `ctx.subagents`）。 |
 | `providerName` | `string` | `'opencode'` | 轨道 B 在 `ctx.subagents` 上的注册名。 |
 | `hostname` | `string` | `'127.0.0.1'` | 托管 `opencode serve` 绑定的本地地址。 |

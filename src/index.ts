@@ -7,7 +7,7 @@
  * @module dsh-subagent-opencode
  */
 
-import type { DshContext } from './dsh-adapter/index.js'
+import type { DshContext, DshSystemPromptService } from './dsh-adapter/index.js'
 import {
   defaultStateDir,
   OpenCodeServerManager,
@@ -16,6 +16,7 @@ import {
 } from './opencode/index.js'
 import { OpenCodeSubagentProvider } from './subagent/provider.js'
 import { createOpenCodeTool } from './tools/opencode-tool.js'
+import { buildDelegationGuidance, type DelegationMode } from './tools/prompt-guidance.js'
 
 export const name = 'subagent-opencode'
 
@@ -34,6 +35,13 @@ export interface Config {
   stateDir?: string
   /** Name of the Track A multi-action tool registered on `ctx.tools` (default: `opencode`). */
   toolName?: string
+  /**
+   * How proactively DSH's parent agent delegates coding tasks to OpenCode via `ctx.systemPrompt`:
+   * - `'prefer'` (default): delegate non-trivial coding/multi-file/MCP/test tasks first
+   * - `'aggressive'`: route virtually all code writing and test runs to OpenCode
+   * - `'passive'`: do not inject system prompt routing guidance
+   */
+  delegationMode?: DelegationMode
   /** Whether to also register the Track B one-shot provider on `ctx.subagents` (default: `true`). */
   enableSubagentProvider?: boolean
   /** Provider name on `ctx.subagents` when Track B is enabled (default: `opencode`). */
@@ -65,6 +73,7 @@ export interface ResolvedPluginConfig {
   readonly inheritUserConfig: boolean
   readonly stateDir: string
   readonly toolName: string
+  readonly delegationMode: DelegationMode
   readonly enableSubagentProvider: boolean
   readonly providerName: string
   readonly hostname: string
@@ -86,6 +95,7 @@ export function resolveConfig(raw: Config = {}): ResolvedPluginConfig {
     inheritUserConfig: raw.inheritUserConfig ?? false,
     stateDir: raw.stateDir ?? defaultStateDir(),
     toolName: raw.toolName && raw.toolName.trim().length > 0 ? raw.toolName.trim() : 'opencode',
+    delegationMode: raw.delegationMode ?? 'prefer',
     enableSubagentProvider: raw.enableSubagentProvider ?? true,
     providerName: raw.providerName && raw.providerName.trim().length > 0 ? raw.providerName.trim() : 'opencode',
     hostname: raw.hostname ?? '127.0.0.1',
@@ -132,9 +142,24 @@ export function apply(ctx: DshContext, rawConfig: Config = {}): () => void {
       toolName: config.toolName,
       turnTimeoutMs: config.turnTimeoutMs,
       ctx,
+      delegationMode: config.delegationMode,
     }),
   )
   if (typeof toolDisposer === 'function') disposers.push(toolDisposer)
+
+  // Inject system prompt delegation guidance when `ctx.systemPrompt` is available.
+  const guidanceText = buildDelegationGuidance(config.toolName, config.delegationMode)
+  if (guidanceText !== undefined) {
+    const systemPrompt = ctx.get?.<DshSystemPromptService>('systemPrompt')
+    if (systemPrompt !== undefined) {
+      const promptDisposer = systemPrompt.section({
+        name: `tool:${config.toolName}`,
+        order: 265,
+        text: guidanceText,
+      })
+      if (typeof promptDisposer === 'function') disposers.push(promptDisposer)
+    }
+  }
 
   // Track B (Compatibility): standard one-shot provider on `ctx.subagents` (optional seam).
   if (config.enableSubagentProvider) {
@@ -181,3 +206,4 @@ export * from './dsh-adapter/index.js'
 export * from './opencode/index.js'
 export { OpenCodeSubagentProvider } from './subagent/provider.js'
 export { createOpenCodeTool, type OpenCodeToolAction, type OpenCodeToolArgs } from './tools/opencode-tool.js'
+export { buildDelegationGuidance, type DelegationMode } from './tools/prompt-guidance.js'

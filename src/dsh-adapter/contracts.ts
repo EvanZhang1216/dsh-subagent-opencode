@@ -65,6 +65,14 @@ export interface DshWorkingDirectoryService {
   get?(session: DshSessionLike): string | undefined
 }
 
+export interface DshSystemPromptService {
+  section(entry: {
+    readonly name: string
+    readonly order: number
+    readonly text: string
+  }): (() => void) | void
+}
+
 export interface DshAgentLike {
   readonly id?: string
   readonly sessionId?: string

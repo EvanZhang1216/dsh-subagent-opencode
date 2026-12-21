@@ -159,6 +159,7 @@ The parent DSH agent interacts with OpenCode through a single token-efficient to
 | `inheritUserConfig` | `boolean` | `false` | When `false`, isolates `XDG_CONFIG_HOME` / `XDG_DATA_HOME` so `~/.config/opencode` cannot pollute runs. |
 | `stateDir` | `string` | `~/.dsh/plugins/dsh-subagent-opencode` | Persistent directory for isolated OpenCode data and `sessions.json`. |
 | `toolName` | `string` | `'opencode'` | Model-facing tool name registered on `ctx.tools` (Track A). |
+| `delegationMode` | `'prefer' \| 'aggressive' \| 'passive'` | `'prefer'` | Controls system prompt routing guidance so DSH proactively delegates coding tasks to OpenCode (`'passive'` disables prompt injection). |
 | `enableSubagentProvider` | `boolean` | `true` | Whether to also register the Track B one-shot provider on `ctx.subagents`. |
 | `providerName` | `string` | `'opencode'` | Registry name on `ctx.subagents` when Track B is enabled. |
 | `hostname` | `string` | `'127.0.0.1'` | Loopback bind address for managed `opencode serve`. |
