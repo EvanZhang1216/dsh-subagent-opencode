@@ -12,13 +12,11 @@ export function buildDelegationGuidance(
   if (mode === 'passive') return undefined
 
   const sddRules = [
-    `- **Contract on disk, short prompts**: Never paste full specs or thousands of lines of code into \`prompt\` (hard-capped by \`maxPromptChars\`). Write shared interfaces/contracts to disk first (e.g. \`SPEC.md\` or \`src/types.ts\`), then send focused prompts referencing those files with exact file ownership, negative constraints, and verification commands.`,
-    `- **Wave dispatch (SDD)**:`,
-    `  - Dependent subtasks: run sequentially in one session (\`start\` -> \`followup\`) to preserve OpenCode's context and KV cache.`,
-    `  - Independent subtasks with disjoint files: fan out in parallel with \`background: true\` (use \`worktree: true\` if modifying shared files in a git repo, and \`cleanup_worktree: true\` on \`stop\` after merge), then join in ONE call via \`action: "wait"\` (\`session_ids: [...]\`) — never poll \`status\` in a loop.`,
-    `- **Milestone reporting & progress sync**: After each wave/task finishes, review its \`Structured Handoff\` (\`changedFiles\`, \`diffStat\`, \`lspErrors\`), update \`todo_write\` if active, and send a 1-2 sentence progress update (sharing the \`Live Monitor\` URL when returned).`,
-    `- **Steer & circuit-break**: Fix test/LSP failures via \`followup\`; redirect a drifting background run via \`steer\`; on \`REPEATED_TOOL_ERROR\` or \`TURN_BUDGET_REACHED\`, halt retries and report diagnostics to the user.`,
-    `- **Low-token verification**: Rely on \`Structured Handoff\` plus independent \`typecheck\`/\`test\` runs and spot-checks of key \`src/\` files instead of reading full generated test suites or long READMEs into the main context.`,
+    `- **Stage 1 — Spec & Contract First (Intent-Gated)**: Before delegating a multi-module build, first write shared interfaces/specs to disk (e.g. \`SPEC.md\` or \`src/types.ts\`) and break the work into disjoint waves. Never paste giant specs into \`prompt\` (hard-capped by \`maxPromptChars\`). For large or ambiguous architectures, briefly present the wave breakdown to the user before executing unless they asked for full autonomy.`,
+    `- **Stage 2 — Execute One Wave at a Time (\`action: "run_wave"\`)**: Use \`action: "run_wave"\` for multi-task waves: declare exclusive \`owns_files\` per task (the harness rejects overlapping files unless isolated via \`worktree: true\`), keep each task prompt short and referencing on-disk contracts, and pass \`verify_cmd\` (e.g. \`npm run typecheck && npm test\`) as the deterministic gate. For single sequential tasks or follow-up fixes on an existing session, use \`start\` / \`followup\`.`,
+    `- **Stage 3 — Dual Gate & Adaptive Re-plan**: After each wave returns, inspect Gate 1 (\`Structured Handoff\` + \`verify_cmd\`) AND perform Gate 2 (a quick fresh-context semantic review against \`SPEC.md\` to catch logic gaps or missing requirements). Update \`todo_write\`, send a 1-2 sentence milestone update (sharing \`Live Monitor\` URL), and adapt the next wave if anything changed.`,
+    `- **Steer & circuit-break**: Fix test/LSP failures via \`followup\` on the task's \`session_id\`; redirect a drifting background run via \`steer\`; on \`REPEATED_TOOL_ERROR\` or \`TURN_BUDGET_REACHED\`, halt retries and report diagnostics to the user.`,
+    `- **Low-token verification**: Rely on \`Structured Handoff\` + deterministic \`verify_cmd\` and spot-check only key \`src/\` files instead of reading full generated test suites or long READMEs into the main context.`,
   ]
 
   if (mode === 'aggressive') {

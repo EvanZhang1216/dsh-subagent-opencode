@@ -138,10 +138,21 @@ dsh plugin --profile web add dsh-subagent-opencode
 // 4. 查询执行进度、近期工具轨迹与 LSP 诊断摘要
 { "action": "status", "session_id": "ses_1" }
 
-// 5. 零轮询汇聚并行波次
+// 5. 自适应 SDD 波次编排（自动校验 owns_files 冲突 + 并行执行 + 零轮询汇聚 + 确定性门禁）
+{
+  "action": "run_wave",
+  "wave_name": "Wave 1: 核心模块",
+  "verify_cmd": "npm run typecheck",
+  "tasks": [
+    { "id": "graph", "owns_files": ["src/graph.ts"], "prompt": "读取 src/types.ts 并实现 src/graph.ts。" },
+    { "id": "journal", "owns_files": ["src/journal.ts"], "prompt": "读取 src/types.ts 并实现 src/journal.ts。" }
+  ]
+}
+
+// 6. 或手动零轮询汇聚后台会话
 { "action": "wait", "session_ids": ["ses_1", "ses_2"], "wait_mode": "all" }
 
-// 6. 列出全部托管会话 / 终止当前轮次（可选清理临时 worktree）
+// 7. 列出全部托管会话 / 终止当前轮次（可选清理临时 worktree）
 { "action": "list" }
 { "action": "stop", "session_id": "ses_1", "cleanup_worktree": true }
 ```

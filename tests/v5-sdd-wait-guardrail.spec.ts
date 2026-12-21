@@ -106,7 +106,7 @@ test('opencode tool hard-rejects prompts exceeding maxPromptChars and defaults t
 
   const guidance = buildDelegationGuidance('opencode', 'selective')
   assert.ok(guidance && guidance.includes('Selective SDD Engine'))
-  assert.ok(guidance.includes('action: "wait"'))
+  assert.ok(guidance.includes('action: "run_wave"'))
 
   const fakeManager = {
     start: async () => { throw new Error('should not be called when prompt exceeds limit') },

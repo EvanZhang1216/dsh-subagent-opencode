@@ -16,15 +16,17 @@ import {
   type DshToolDefinition,
   type DshToolRunContext,
 } from '../dsh-adapter/index.js'
-import type {
-  OpenCodeSessionManager,
-  SessionStatusSnapshot,
-  TurnOutcome,
-  WaitMode,
+import {
+  runWave,
+  type OpenCodeSessionManager,
+  type SessionStatusSnapshot,
+  type TurnOutcome,
+  type WaitMode,
+  type WaveTaskSpec,
 } from '../opencode/index.js'
 import type { DelegationMode } from './prompt-guidance.js'
 
-export type OpenCodeToolAction = 'start' | 'followup' | 'steer' | 'status' | 'wait' | 'list' | 'stop'
+export type OpenCodeToolAction = 'start' | 'followup' | 'steer' | 'status' | 'wait' | 'run_wave' | 'list' | 'stop'
 
 export interface OpenCodeToolArgs {
   readonly action: OpenCodeToolAction
@@ -32,6 +34,9 @@ export interface OpenCodeToolArgs {
   readonly session_ids?: readonly string[]
   readonly wait_mode?: WaitMode
   readonly timeout_ms?: number
+  readonly wave_name?: string
+  readonly tasks?: readonly WaveTaskSpec[]
+  readonly verify_cmd?: string
   readonly prompt?: string
   readonly cwd?: string
   readonly model?: string
@@ -84,7 +89,7 @@ export function createOpenCodeTool(
     name: options.toolName,
     description:
       `${lead} Powered by OpenCode with built-in LSP diagnostics, file editing, and shell execution in an isolated context. `
-      + 'Supports multi-turn sessions (`start`, `followup`), zero-polling parallel join (`wait`), safe mid-turn redirection (`steer`), progress inspection (`status`, `list`), and cancellation (`stop`).',
+      + 'Supports single-session turns (`start`, `followup`), Adaptive SDD wave orchestration (`run_wave` with automatic `owns_files` conflict checks, parallel execution, zero-polling join, and deterministic `verify_cmd`), manual join (`wait`), safe mid-turn redirection (`steer`), progress inspection (`status`, `list`), and cancellation (`stop`).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -92,12 +97,43 @@ export function createOpenCodeTool(
       properties: {
         action: {
           type: 'string',
-          enum: ['start', 'followup', 'steer', 'status', 'wait', 'list', 'stop'],
+          enum: ['start', 'followup', 'steer', 'status', 'wait', 'run_wave', 'list', 'stop'],
           description:
-            'Operation to perform: `start` creates a new OpenCode session; `followup` continues an idle/cold session; '
-            + '`wait` blocks without polling until one or all background sessions settle; '
-            + '`steer` safely interrupts an active turn and redirects it; `status` inspects progress/tool traces/LSP diagnostics; '
+            'Operation to perform: `run_wave` executes one SDD wave of 1-N disjoint tasks in parallel (validating `owns_files`, joining automatically, and running optional `verify_cmd`); '
+            + '`start` creates a single OpenCode session; `followup` continues an idle/cold session; '
+            + '`wait` blocks without polling until background sessions settle; '
+            + '`steer` safely interrupts and redirects an active turn; `status` inspects progress; '
             + '`list` enumerates sessions; `stop` cancels an active turn.',
+        },
+        wave_name: {
+          type: 'string',
+          description: 'Optional human-readable label for `run_wave` (e.g. "Wave 1: Core Modules").',
+        },
+        tasks: {
+          type: 'array',
+          description: 'Required for `run_wave`: list of focused subtasks to execute in parallel in this wave. Each task must declare disjoint `owns_files` (unless isolated via `worktree: true`).',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['id', 'prompt', 'owns_files'],
+            properties: {
+              id: { type: 'string', description: 'Unique short task identifier within this wave (e.g. "graph").' },
+              title: { type: 'string', description: 'Optional human-readable task title.' },
+              prompt: { type: 'string', description: 'Short, focused task instruction referencing on-disk spec/type files.' },
+              owns_files: {
+                type: 'array',
+                items: { type: 'string' },
+                description: 'Files or directories exclusively owned by this task (overlap within the same wave is rejected unless `worktree: true`).',
+              },
+              cwd: { type: 'string', description: 'Optional working directory override for this task.' },
+              model: { type: 'string', description: 'Optional `provider/model-id` override for this task.' },
+              worktree: { type: 'boolean', description: 'Set true to isolate this task in its own git worktree branch.' },
+            },
+          },
+        },
+        verify_cmd: {
+          type: 'string',
+          description: 'Optional deterministic gate command executed after all tasks in `run_wave` succeed (e.g. "npm run typecheck && npm test").',
         },
         session_id: {
           type: 'string',
@@ -265,6 +301,34 @@ export function createOpenCodeTool(
             sessions: result.sessions.map(s => serializeSnapshot('status', s, perSessionBudget)),
           }
         }
+        case 'run_wave': {
+          const defaultCwd = resolveCwdFromToolExec(exec, options.ctx, args.cwd)
+          const wave = await runWave(manager, {
+            waveName: args.wave_name,
+            defaultCwd,
+            tasks: args.tasks ?? [],
+            verifyCmd: args.verify_cmd,
+            maxPromptChars,
+            timeoutMs: args.timeout_ms,
+            signal: exec.signal,
+          })
+          const monitorUrl = options.getMonitorUrl?.()
+          const perTaskBudget = Math.max(1200, Math.floor(maxOutputChars / Math.max(1, wave.tasks.length)))
+          return {
+            action: 'run_wave',
+            ...(wave.waveName ? { waveName: wave.waveName } : {}),
+            timedOut: wave.timedOut,
+            allSucceeded: wave.allSucceeded,
+            ...(monitorUrl ? { monitorUrl } : {}),
+            tasks: wave.tasks.map(t => ({
+              id: t.id,
+              ...(t.title ? { title: t.title } : {}),
+              ownsFiles: t.ownsFiles,
+              session: serializeSnapshot('status', t.session, perTaskBudget),
+            })),
+            ...(wave.verification ? { verification: wave.verification } : {}),
+          }
+        }
         case 'list': {
           const sessions = await manager.listSessions()
           const monitorUrl = options.getMonitorUrl?.()
@@ -309,6 +373,7 @@ function parseArgs(raw: unknown): OpenCodeToolArgs {
     && action !== 'steer'
     && action !== 'status'
     && action !== 'wait'
+    && action !== 'run_wave'
     && action !== 'list'
     && action !== 'stop'
   ) {
@@ -319,6 +384,21 @@ function parseArgs(raw: unknown): OpenCodeToolArgs {
     : undefined
   const waitMode: WaitMode | undefined =
     obj.wait_mode === 'all' || obj.wait_mode === 'any' ? obj.wait_mode : undefined
+  const tasks: WaveTaskSpec[] | undefined = Array.isArray(obj.tasks)
+    ? obj.tasks
+        .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+        .map(item => ({
+          id: typeof item.id === 'string' ? item.id : '',
+          ...(typeof item.title === 'string' ? { title: item.title } : {}),
+          prompt: typeof item.prompt === 'string' ? item.prompt : '',
+          ownsFiles: Array.isArray(item.owns_files)
+            ? item.owns_files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+            : [],
+          ...(typeof item.cwd === 'string' ? { cwd: item.cwd } : {}),
+          ...(typeof item.model === 'string' ? { model: item.model } : {}),
+          ...(typeof item.worktree === 'boolean' ? { worktree: item.worktree } : {}),
+        }))
+    : undefined
   return {
     action,
     ...(typeof obj.session_id === 'string' ? { session_id: obj.session_id } : {}),
@@ -327,6 +407,9 @@ function parseArgs(raw: unknown): OpenCodeToolArgs {
     ...(typeof obj.timeout_ms === 'number' && Number.isFinite(obj.timeout_ms) && obj.timeout_ms > 0
       ? { timeout_ms: obj.timeout_ms }
       : {}),
+    ...(typeof obj.wave_name === 'string' ? { wave_name: obj.wave_name } : {}),
+    ...(tasks ? { tasks } : {}),
+    ...(typeof obj.verify_cmd === 'string' ? { verify_cmd: obj.verify_cmd } : {}),
     ...(typeof obj.prompt === 'string' ? { prompt: obj.prompt } : {}),
     ...(typeof obj.cwd === 'string' ? { cwd: obj.cwd } : {}),
     ...(typeof obj.model === 'string' ? { model: obj.model } : {}),
@@ -437,6 +520,41 @@ function renderToolValue(value: unknown): string {
 
   if (action === 'stop') {
     return `Stopped OpenCode session ${String(rec.sessionId)}.`
+  }
+
+  if (action === 'run_wave') {
+    const waveName = typeof rec.waveName === 'string' ? ` "${rec.waveName}"` : ''
+    const statusLabel = rec.timedOut === true ? 'TIMED OUT' : rec.allSucceeded === true ? 'PASSED' : 'NEEDS ATTENTION'
+    const tasks = Array.isArray(rec.tasks) ? rec.tasks : []
+    const lines: string[] = [
+      `OpenCode Wave${waveName}: ${statusLabel} (${tasks.length} task${tasks.length === 1 ? '' : 's'})`,
+    ]
+    if (typeof rec.monitorUrl === 'string') {
+      lines.push(`Live Monitor: ${rec.monitorUrl}`)
+    }
+    for (const item of tasks) {
+      const t = item as Record<string, unknown>
+      const owns = Array.isArray(t.ownsFiles) ? t.ownsFiles.join(', ') : ''
+      lines.push(
+        '',
+        `=== Task [${String(t.id ?? '')}]${t.title ? ` ${String(t.title)}` : ''} (owns: ${owns}) ===`,
+        renderToolValue(t.session),
+      )
+    }
+    if (rec.verification && typeof rec.verification === 'object') {
+      const v = rec.verification as Record<string, unknown>
+      lines.push(
+        '',
+        `=== Deterministic Gate: ${v.passed === true ? 'PASS' : 'FAIL'} (exit ${String(v.exitCode ?? '')}) ===`,
+        `Command: ${String(v.command ?? '')}`,
+        String(v.outputTail ?? ''),
+      )
+    }
+    lines.push(
+      '',
+      'Next step (Adaptive SDD): Review the handoff and verification output against SPEC, update todo_write + report milestone to the user, then adapt or launch the next wave.',
+    )
+    return lines.join('\n')
   }
 
   if (action === 'wait') {

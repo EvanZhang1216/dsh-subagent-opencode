@@ -138,10 +138,21 @@ The parent DSH agent interacts with OpenCode through a single token-efficient to
 // 4. Inspect progress, recent tool activity, and LSP diagnostics
 { "action": "status", "session_id": "ses_1" }
 
-// 5. Join parallel background waves without polling
+// 5. Adaptive SDD Wave Orchestration (parallel fan-out + owns_files guard + deterministic gate)
+{
+  "action": "run_wave",
+  "wave_name": "Wave 1: Core Modules",
+  "verify_cmd": "npm run typecheck",
+  "tasks": [
+    { "id": "graph", "owns_files": ["src/graph.ts"], "prompt": "Read src/types.ts and implement src/graph.ts." },
+    { "id": "journal", "owns_files": ["src/journal.ts"], "prompt": "Read src/types.ts and implement src/journal.ts." }
+  ]
+}
+
+// 6. Or manually join background sessions without polling
 { "action": "wait", "session_ids": ["ses_1", "ses_2"], "wait_mode": "all" }
 
-// 6. List all managed sessions or stop an active turn (optionally cleaning worktree)
+// 7. List all managed sessions or stop an active turn (optionally cleaning worktree)
 { "action": "list" }
 { "action": "stop", "session_id": "ses_1", "cleanup_worktree": true }
 ```

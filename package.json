@@ -1,6 +1,6 @@
 {
   "name": "dsh-subagent-opencode",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Dual-track DeepSeek Harness (dsh) plugin integrating OpenCode as a continuable coding executor with LSP diagnostics, safe steer, cold resume, and standard subagent compatibility.",
   "type": "module",
   "icon": "./icon.svg",
