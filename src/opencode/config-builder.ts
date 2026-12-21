@@ -128,6 +128,11 @@ export async function buildOpenCodeEnvironment(
   // Always pass explicit config file via OPENCODE_CONFIG so our permission & model settings apply.
   childEnv.OPENCODE_CONFIG = configPath
   childEnv.OPENCODE_DISABLE_AUTOUPDATE = 'true'
+  // Enforce non-interactive CLI behavior so tools like `npx` never hang on `Ok to proceed? (y)` prompts.
+  childEnv.CI ??= 'true'
+  childEnv.npm_config_yes ??= 'false'
+  childEnv.NO_COLOR ??= '1'
+  childEnv.TERM ??= 'dumb'
 
   if (!options.inheritUserConfig) {
     // Isolate XDG directories so ambient ~/.config/opencode plugins/settings cannot interfere.
