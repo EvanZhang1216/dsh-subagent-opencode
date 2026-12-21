@@ -271,8 +271,15 @@ export class OpenCodeSessionManager {
     live.state = 'running'
     live.lastError = undefined
 
-    const forwardAbort = () => turnAbort.abort()
-    callerSignal?.addEventListener('abort', forwardAbort, { once: true })
+    const forwardAbort = () => {
+      turnAbort.abort()
+      // Notify remote OpenCode server so cancelling a synchronous turn in DSH
+      // also stops background model/tool execution instead of burning tokens.
+      void client.abort(live.record.sessionId, live.record.cwd).catch(() => undefined)
+    }
+    if (!background) {
+      callerSignal?.addEventListener('abort', forwardAbort, { once: true })
+    }
 
     let runPromise: Promise<void> | undefined
     runPromise = (async () => {

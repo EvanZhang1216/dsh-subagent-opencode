@@ -243,6 +243,24 @@ test('OpenCodeSessionManager supports start, followup, cold resume, SSE traces, 
       assert.ok(mock.abortedSessions.includes('ses_1'), 'steer must abort in-flight turn first')
       assert.equal(steered.output, 'echo:ses_1:Stop refactoring, only add unit tests')
       assert.equal(steered.state, 'idle')
+
+      // 5. Caller cancellation on a synchronous turn must propagate remote /abort
+      const beforeAbortCount = mock.abortedSessions.length
+      const cancelController = new AbortController()
+      const slowTurn = manager2.followup({
+        sessionId: 'ses_1',
+        prompt: 'SLOW_TASK cancelled by user',
+        signal: cancelController.signal,
+      })
+      setTimeout(() => cancelController.abort(), 60)
+      await assert.rejects(slowTurn, /abort/i)
+      await new Promise(r => setTimeout(r, 80))
+      assert.ok(
+        mock.abortedSessions.length > beforeAbortCount,
+        'caller AbortSignal must propagate remote /abort to OpenCode server',
+      )
+      const afterCancel = await manager2.getStatus('ses_1')
+      assert.equal(afterCancel.state, 'idle')
     } finally {
       await manager2.dispose()
     }
