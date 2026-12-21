@@ -56,9 +56,19 @@ export interface DshSubprocessService {
   spawn(spec: DshSubprocessSpawnSpec): DshSubprocessHandle
 }
 
+export interface DshSessionLike {
+  readonly id?: string
+  readonly header?: { readonly cwd?: string }
+}
+
+export interface DshWorkingDirectoryService {
+  get?(session: DshSessionLike): string | undefined
+}
+
 export interface DshAgentLike {
   readonly id?: string
   readonly sessionId?: string
+  readonly session?: DshSessionLike
   readonly cwd?: string
   getCwd?(): string
   readonly workingDirectory?: string

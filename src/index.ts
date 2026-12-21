@@ -131,6 +131,7 @@ export function apply(ctx: DshContext, rawConfig: Config = {}): () => void {
     createOpenCodeTool(manager, {
       toolName: config.toolName,
       turnTimeoutMs: config.turnTimeoutMs,
+      ctx,
     }),
   )
   if (typeof toolDisposer === 'function') disposers.push(toolDisposer)

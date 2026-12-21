@@ -12,6 +12,7 @@
 import {
   resolveCwdFromToolExec,
   type DshContentBlock,
+  type DshContext,
   type DshToolDefinition,
   type DshToolRunContext,
 } from '../dsh-adapter/index.js'
@@ -27,6 +28,7 @@ export interface OpenCodeToolArgs {
   readonly action: OpenCodeToolAction
   readonly session_id?: string
   readonly prompt?: string
+  readonly cwd?: string
   readonly model?: string
   readonly label?: string
   readonly background?: boolean
@@ -35,6 +37,7 @@ export interface OpenCodeToolArgs {
 export interface CreateOpenCodeToolOptions {
   readonly toolName: string
   readonly turnTimeoutMs?: number | undefined
+  readonly ctx?: Pick<DshContext, 'get'> | undefined
 }
 
 export function createOpenCodeTool(
@@ -66,6 +69,10 @@ export function createOpenCodeTool(
         prompt: {
           type: 'string',
           description: 'Task or follow-up/steering instruction (required for `start`, `followup`, and `steer`).',
+        },
+        cwd: {
+          type: 'string',
+          description: 'Optional working directory override for `start` (defaults to the current DSH session workspace directory).',
         },
         model: {
           type: 'string',
@@ -119,7 +126,7 @@ export function createOpenCodeTool(
       switch (args.action) {
         case 'start': {
           const prompt = requireNonEmpty(args.prompt, 'prompt', 'start')
-          const cwd = resolveCwdFromToolExec(exec)
+          const cwd = resolveCwdFromToolExec(exec, options.ctx, args.cwd)
           const outcome = await manager.start({
             cwd,
             prompt,
@@ -207,6 +214,7 @@ function parseArgs(raw: unknown): OpenCodeToolArgs {
     action,
     ...(typeof obj.session_id === 'string' ? { session_id: obj.session_id } : {}),
     ...(typeof obj.prompt === 'string' ? { prompt: obj.prompt } : {}),
+    ...(typeof obj.cwd === 'string' ? { cwd: obj.cwd } : {}),
     ...(typeof obj.model === 'string' ? { model: obj.model } : {}),
     ...(typeof obj.label === 'string' ? { label: obj.label } : {}),
     ...(typeof obj.background === 'boolean' ? { background: obj.background } : {}),

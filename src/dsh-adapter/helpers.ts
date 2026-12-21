@@ -12,6 +12,7 @@ import type {
   DshContext,
   DshSubprocessHandle,
   DshToolRunContext,
+  DshWorkingDirectoryService,
 } from './contracts.js'
 
 const MAX_DIAGNOSTIC_BYTES = 4096
@@ -32,16 +33,34 @@ export function extractPromptText(blocks: readonly DshContentBlock[]): string {
 
 /**
  * Resolve the effective working directory faithfully from DSH tool execution context.
+ * Lookup order:
+ * 1. Explicit `overrideCwd` argument (when provided; relative paths resolve against session cwd)
+ * 2. DSH `workingDirectory` service (`ctx.get('workingDirectory').get(exec.agent.session)`)
+ * 3. `exec.cwd` / `exec.agent.session.header.cwd` / `exec.agent.getCwd()` / `exec.agent.cwd`
+ * 4. `fallbackCwd` / `process.cwd()`
  */
-export function resolveCwdFromToolExec(exec: DshToolRunContext, fallbackCwd?: string): string {
-  const raw =
-    exec.cwd
+export function resolveCwdFromToolExec(
+  exec: DshToolRunContext,
+  ctx?: Pick<DshContext, 'get'>,
+  overrideCwd?: string,
+  fallbackCwd?: string,
+): string {
+  const wdService = ctx?.get?.<DshWorkingDirectoryService>('workingDirectory')
+  const sessionCwd =
+    (exec.agent?.session ? wdService?.get?.(exec.agent.session) : undefined)
+    ?? exec.cwd
+    ?? exec.agent?.session?.header?.cwd
     ?? exec.agent?.getCwd?.()
     ?? exec.agent?.cwd
     ?? exec.agent?.workingDirectory
     ?? fallbackCwd
     ?? process.cwd()
-  return assertUsableCwd(raw)
+
+  const baseCwd = assertUsableCwd(sessionCwd)
+  if (overrideCwd !== undefined && overrideCwd.trim().length > 0) {
+    return path.resolve(baseCwd, overrideCwd.trim())
+  }
+  return baseCwd
 }
 
 /**
