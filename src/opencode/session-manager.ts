@@ -34,12 +34,17 @@ export interface SessionStatusSnapshot {
   readonly cwd: string
   readonly model?: string | undefined
   readonly label?: string | undefined
+  readonly turnCount: number
+  readonly activeSince?: number | undefined
+  readonly currentActivity?: string | undefined
   readonly lastOutput: string
   readonly lastError?: string | undefined
   readonly toolTraces: readonly OpenCodeToolTrace[]
   readonly lspDiagnostics: readonly OpenCodeDiagnosticEntry[]
   readonly updatedAt: number
 }
+
+export type SessionManagerListener = (snapshot: SessionStatusSnapshot) => void
 
 export interface StartSessionInput {
   readonly cwd: string
@@ -78,6 +83,9 @@ export interface TurnOutcome {
 interface LiveSession {
   record: PersistedSessionRecord
   state: SessionState
+  turnCount: number
+  activeSince?: number | undefined
+  currentActivity?: string | undefined
   lastOutput: string
   lastError?: string | undefined
   toolTraces: OpenCodeToolTrace[]
@@ -98,6 +106,7 @@ export interface SessionManagerOptions {
 
 export class OpenCodeSessionManager {
   private readonly sessions = new Map<string, LiveSession>()
+  private readonly listeners = new Set<SessionManagerListener>()
   private readonly indexPath: string
   private loaded = false
   private eventStreamAbort: AbortController | undefined
@@ -108,6 +117,13 @@ export class OpenCodeSessionManager {
     private readonly options: SessionManagerOptions,
   ) {
     this.indexPath = path.join(path.resolve(options.stateDir), 'sessions.json')
+  }
+
+  subscribe(listener: SessionManagerListener): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
   }
 
   async start(input: StartSessionInput): Promise<TurnOutcome> {
@@ -134,11 +150,13 @@ export class OpenCodeSessionManager {
     const live: LiveSession = {
       record,
       state: 'idle',
+      turnCount: 0,
       lastOutput: '',
       toolTraces: [],
       lspDiagnostics: [],
     }
     this.sessions.set(created.id, live)
+    this.notify(live)
     await this.persistIndex()
 
     return this.executeTurn(live, client, input.prompt, record.model, input.background === true, input.signal)
@@ -169,6 +187,8 @@ export class OpenCodeSessionManager {
     const live = await this.requireSession(input.sessionId)
     const previousState = live.state
     live.state = 'steering'
+    live.currentActivity = 'Steering: aborting current turn...'
+    this.notify(live)
 
     let client = await this.ensureColdResumed(live, input.signal)
 
@@ -202,34 +222,12 @@ export class OpenCodeSessionManager {
   async getStatus(sessionId: string): Promise<SessionStatusSnapshot> {
     await this.ensureIndexLoaded()
     const live = await this.requireSession(sessionId)
-    return {
-      sessionId: live.record.sessionId,
-      state: live.state,
-      cwd: live.record.cwd,
-      model: live.record.model,
-      label: live.record.label,
-      lastOutput: live.lastOutput,
-      lastError: live.lastError,
-      toolTraces: [...live.toolTraces],
-      lspDiagnostics: [...live.lspDiagnostics],
-      updatedAt: live.record.updatedAt,
-    }
+    return this.toSnapshot(live)
   }
 
   async listSessions(): Promise<readonly SessionStatusSnapshot[]> {
     await this.ensureIndexLoaded()
-    return [...this.sessions.values()].map(live => ({
-      sessionId: live.record.sessionId,
-      state: live.state,
-      cwd: live.record.cwd,
-      model: live.record.model,
-      label: live.record.label,
-      lastOutput: live.lastOutput,
-      lastError: live.lastError,
-      toolTraces: [...live.toolTraces],
-      lspDiagnostics: [...live.lspDiagnostics],
-      updatedAt: live.record.updatedAt,
-    }))
+    return [...this.sessions.values()].map(live => this.toSnapshot(live))
   }
 
   async stop(sessionId: string, signal?: AbortSignal): Promise<void> {
@@ -245,7 +243,10 @@ export class OpenCodeSessionManager {
       // Best-effort remote abort.
     }
     live.state = 'idle'
+    live.activeSince = undefined
+    live.currentActivity = 'Stopped by user'
     live.record = { ...live.record, updatedAt: Date.now() }
+    this.notify(live)
     await this.persistIndex()
   }
 
@@ -269,7 +270,11 @@ export class OpenCodeSessionManager {
     const turnAbort = new AbortController()
     live.activeAbort = turnAbort
     live.state = 'running'
+    live.turnCount += 1
+    live.activeSince = Date.now()
+    live.currentActivity = `Turn #${live.turnCount}: processing prompt...`
     live.lastError = undefined
+    this.notify(live)
 
     const forwardAbort = () => {
       turnAbort.abort()
@@ -292,19 +297,25 @@ export class OpenCodeSessionManager {
         })
         live.lastOutput = res.text
         live.state = 'idle'
+        live.activeSince = undefined
+        live.currentActivity = `Turn #${live.turnCount} completed`
       } catch (error: unknown) {
         if (turnAbort.signal.aborted) {
           live.state = 'idle'
+          live.currentActivity = 'Turn cancelled'
         } else {
           live.state = 'error'
           live.lastError = error instanceof Error ? error.message : String(error)
+          live.currentActivity = `Error: ${live.lastError.slice(0, 120)}`
         }
+        live.activeSince = undefined
         if (!background) throw error
       } finally {
         callerSignal?.removeEventListener('abort', forwardAbort)
         if (live.activeAbort === turnAbort) live.activeAbort = undefined
         if (live.activeTurnPromise === runPromise) live.activeTurnPromise = undefined
         live.record = { ...live.record, model, updatedAt: Date.now() }
+        this.notify(live)
         await this.persistIndex().catch(() => undefined)
       }
     })()
@@ -402,6 +413,9 @@ export class OpenCodeSessionManager {
       if (live.toolTraces.length > MAX_TOOL_TRACES) {
         live.toolTraces.splice(0, live.toolTraces.length - MAX_TOOL_TRACES)
       }
+      live.currentActivity = `${toolName} [${status}]${summary ? `: ${summary.slice(0, 100)}` : ''}`
+      live.record = { ...live.record, updatedAt: Date.now() }
+      this.notify(live)
       return
     }
 
@@ -420,6 +434,38 @@ export class OpenCodeSessionManager {
       }
       if (live.lspDiagnostics.length > MAX_DIAGNOSTICS) {
         live.lspDiagnostics.splice(0, live.lspDiagnostics.length - MAX_DIAGNOSTICS)
+      }
+      live.record = { ...live.record, updatedAt: Date.now() }
+      this.notify(live)
+    }
+  }
+
+  private toSnapshot(live: LiveSession): SessionStatusSnapshot {
+    return {
+      sessionId: live.record.sessionId,
+      state: live.state,
+      cwd: live.record.cwd,
+      model: live.record.model,
+      label: live.record.label,
+      turnCount: live.turnCount,
+      activeSince: live.activeSince,
+      currentActivity: live.currentActivity,
+      lastOutput: live.lastOutput,
+      lastError: live.lastError,
+      toolTraces: [...live.toolTraces],
+      lspDiagnostics: [...live.lspDiagnostics],
+      updatedAt: live.record.updatedAt,
+    }
+  }
+
+  private notify(live: LiveSession): void {
+    if (this.listeners.size === 0) return
+    const snap = this.toSnapshot(live)
+    for (const listener of this.listeners) {
+      try {
+        listener(snap)
+      } catch {
+        // Isolate observer errors from core execution.
       }
     }
   }
@@ -444,6 +490,7 @@ export class OpenCodeSessionManager {
             this.sessions.set(rec.sessionId, {
               record: rec,
               state: 'idle',
+              turnCount: 0,
               lastOutput: '',
               toolTraces: [],
               lspDiagnostics: [],

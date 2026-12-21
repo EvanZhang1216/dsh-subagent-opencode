@@ -166,6 +166,8 @@ dsh plugin --profile web add dsh-subagent-opencode
 | `sseWatchdogMs` | `number` | `30000` | SSE 事件流空闲看门狗检测间隔（ms）。 |
 | `turnTimeoutMs` | `number` | — | 可选协作式工具超时预算（ms）。 |
 | `maxOutputChars` | `number` | `8000` | 单轮回传给父代理的最大输出字符数（默认 8000，超长时保留头尾摘要以控制主上下文成本）。 |
+| `enableMonitor` | `boolean` | `true` | 是否启动插件内置的零依赖 **Live Monitor 实时进度看板**（默认 `http://127.0.0.1:4099`，实时查看工具时间线、LSP 诊断、耗时并支持一键 Stop）。 |
+| `monitorPort` | `number` | `4099` | Live Monitor 优先监听的本地端口（端口被占用时自动回退到随机空闲端口）。 |
 | `env` | `Record<string, string>` | `{}` | 额外显式注入子进程的环境变量。 |
 
 ---

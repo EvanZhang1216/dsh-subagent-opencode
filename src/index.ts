@@ -8,6 +8,7 @@
  */
 
 import type { DshContext, DshSystemPromptService } from './dsh-adapter/index.js'
+import { OpenCodeLiveMonitor } from './monitor/server.js'
 import {
   defaultStateDir,
   OpenCodeServerManager,
@@ -62,6 +63,10 @@ export interface Config {
   turnTimeoutMs?: number
   /** Maximum characters returned per OpenCode turn output to protect parent context (default: `8000`). */
   maxOutputChars?: number
+  /** Enable built-in zero-dependency Live Monitor dashboard (default: `true`). */
+  enableMonitor?: boolean
+  /** Preferred loopback port for Live Monitor dashboard (default: `4099`; falls back to ephemeral if busy). */
+  monitorPort?: number
   /** Extra explicit environment variables forwarded to the child process. */
   env?: Record<string, string>
   /** Optional externally-managed OpenCode server URL (for testing or remote dev). */
@@ -86,6 +91,8 @@ export interface ResolvedPluginConfig {
   readonly sseWatchdogMs: number
   readonly turnTimeoutMs?: number | undefined
   readonly maxOutputChars: number
+  readonly enableMonitor: boolean
+  readonly monitorPort: number
   readonly env: Readonly<Record<string, string>>
   readonly externalServerUrl?: string | undefined
 }
@@ -109,6 +116,8 @@ export function resolveConfig(raw: Config = {}): ResolvedPluginConfig {
     sseWatchdogMs: assertPositive('sseWatchdogMs', raw.sseWatchdogMs ?? 30_000),
     turnTimeoutMs: raw.turnTimeoutMs !== undefined ? assertPositive('turnTimeoutMs', raw.turnTimeoutMs) : undefined,
     maxOutputChars: assertPositive('maxOutputChars', raw.maxOutputChars ?? 8000),
+    enableMonitor: raw.enableMonitor ?? true,
+    monitorPort: assertNonNegativeInt('monitorPort', raw.monitorPort ?? 4099),
     env: raw.env ?? {},
     externalServerUrl: raw.externalServerUrl,
   }
@@ -138,6 +147,17 @@ export function apply(ctx: DshContext, rawConfig: Config = {}): () => void {
     sseWatchdogMs: config.sseWatchdogMs,
   })
 
+  const monitor = config.enableMonitor
+    ? new OpenCodeLiveMonitor(manager, ctx.logger, {
+        hostname: config.hostname,
+        port: config.monitorPort,
+      })
+    : undefined
+
+  if (monitor) {
+    void monitor.start()
+  }
+
   const disposers: Array<() => void> = []
 
   // Track A (Primary): full continuable OpenCode tool on `ctx.tools`.
@@ -148,6 +168,7 @@ export function apply(ctx: DshContext, rawConfig: Config = {}): () => void {
       ctx,
       delegationMode: config.delegationMode,
       maxOutputChars: config.maxOutputChars,
+      getMonitorUrl: () => monitor?.url,
     }),
   )
   if (typeof toolDisposer === 'function') disposers.push(toolDisposer)
@@ -193,6 +214,7 @@ export function apply(ctx: DshContext, rawConfig: Config = {}): () => void {
         // Ignore individual teardown errors.
       }
     }
+    void monitor?.dispose()
     void manager.dispose()
   }
 
@@ -207,8 +229,16 @@ function assertPositive(field: string, value: number): number {
   return value
 }
 
+function assertNonNegativeInt(field: string, value: number): number {
+  if (!Number.isInteger(value) || value < 0 || value > 65535) {
+    throw new Error(`dsh-subagent-opencode: ${field} must be an integer between 0 and 65535`)
+  }
+  return value
+}
+
 export * from './dsh-adapter/index.js'
 export * from './opencode/index.js'
+export { OpenCodeLiveMonitor, type LiveMonitorOptions } from './monitor/server.js'
 export { OpenCodeSubagentProvider } from './subagent/provider.js'
 export {
   createOpenCodeTool,

@@ -77,6 +77,7 @@ test('plugin exports named Cordis metadata and registers both tracks cleanly', a
   const dispose = apply(ctx, {
     stateDir: tmpDir,
     externalServerUrl: baseUrl,
+    enableMonitor: false,
   })
 
   try {
@@ -135,18 +136,18 @@ test('apply injects systemPrompt delegation guidance according to delegationMode
     },
   })
 
-  const d1 = apply(makeCtx(), { delegationMode: 'prefer' })
+  const d1 = apply(makeCtx(), { delegationMode: 'prefer', enableMonitor: false })
   assert.equal(sections.length, 1)
   assert.equal(sections[0]?.name, 'tool:opencode')
   assert.match(sections[0]?.text ?? '', /Preferred Implementation Engine/)
   d1()
 
-  const d2 = apply(makeCtx(), { delegationMode: 'aggressive' })
+  const d2 = apply(makeCtx(), { delegationMode: 'aggressive', enableMonitor: false })
   assert.equal(sections.length, 2)
   assert.match(sections[1]?.text ?? '', /Mandatory Delegation Policy/)
   d2()
 
-  const d3 = apply(makeCtx(), { delegationMode: 'passive' })
+  const d3 = apply(makeCtx(), { delegationMode: 'passive', enableMonitor: false })
   assert.equal(sections.length, 2)
   d3()
 })

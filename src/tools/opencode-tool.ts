@@ -41,6 +41,7 @@ export interface CreateOpenCodeToolOptions {
   readonly ctx?: Pick<DshContext, 'get'> | undefined
   readonly delegationMode?: DelegationMode | undefined
   readonly maxOutputChars?: number | undefined
+  readonly getMonitorUrl?: () => string | undefined
 }
 
 const DEFAULT_MAX_OUTPUT_CHARS = 8000
@@ -158,7 +159,7 @@ export function createOpenCodeTool(
             background: args.background,
             signal: exec.signal,
           })
-          return serializeTurnOutcome('start', outcome, maxOutputChars)
+          return serializeTurnOutcome('start', outcome, maxOutputChars, options.getMonitorUrl?.())
         }
         case 'followup': {
           const sessionId = requireNonEmpty(args.session_id, 'session_id', 'followup')
@@ -170,7 +171,7 @@ export function createOpenCodeTool(
             background: args.background,
             signal: exec.signal,
           })
-          return serializeTurnOutcome('followup', outcome, maxOutputChars)
+          return serializeTurnOutcome('followup', outcome, maxOutputChars, options.getMonitorUrl?.())
         }
         case 'steer': {
           const sessionId = requireNonEmpty(args.session_id, 'session_id', 'steer')
@@ -182,23 +183,26 @@ export function createOpenCodeTool(
             background: args.background,
             signal: exec.signal,
           })
-          return serializeTurnOutcome('steer', outcome, maxOutputChars)
+          return serializeTurnOutcome('steer', outcome, maxOutputChars, options.getMonitorUrl?.())
         }
         case 'status': {
           const sessionId = requireNonEmpty(args.session_id, 'session_id', 'status')
           const snap = await manager.getStatus(sessionId)
-          return serializeSnapshot('status', snap, maxOutputChars)
+          return serializeSnapshot('status', snap, maxOutputChars, options.getMonitorUrl?.())
         }
         case 'list': {
           const sessions = await manager.listSessions()
+          const monitorUrl = options.getMonitorUrl?.()
           return {
             action: 'list',
+            ...(monitorUrl ? { monitorUrl } : {}),
             sessions: sessions.map(s => ({
               sessionId: s.sessionId,
               state: s.state,
               cwd: s.cwd,
               ...(s.label ? { label: s.label } : {}),
               ...(s.model ? { model: s.model } : {}),
+              ...(s.currentActivity ? { currentActivity: s.currentActivity } : {}),
               updatedAt: s.updatedAt,
             })),
           }
@@ -255,12 +259,14 @@ function serializeTurnOutcome(
   action: OpenCodeToolAction,
   outcome: TurnOutcome,
   maxOutputChars: number,
+  monitorUrl?: string,
 ): Record<string, unknown> {
   return {
     action,
     sessionId: outcome.sessionId,
     state: outcome.state,
     background: outcome.background,
+    ...(monitorUrl ? { monitorUrl } : {}),
     output: truncateOutputForParent(outcome.output, maxOutputChars),
     toolSummary: outcome.toolTraces.slice(-10).map(t => ({
       tool: t.tool,
@@ -275,14 +281,18 @@ function serializeSnapshot(
   action: OpenCodeToolAction,
   snap: SessionStatusSnapshot,
   maxOutputChars: number,
+  monitorUrl?: string,
 ): Record<string, unknown> {
   return {
     action,
     sessionId: snap.sessionId,
     state: snap.state,
     cwd: snap.cwd,
+    turnCount: snap.turnCount,
+    ...(monitorUrl ? { monitorUrl } : {}),
     ...(snap.label ? { label: snap.label } : {}),
     ...(snap.model ? { model: snap.model } : {}),
+    ...(snap.currentActivity ? { currentActivity: snap.currentActivity } : {}),
     output: truncateOutputForParent(snap.lastOutput, maxOutputChars),
     ...(snap.lastError ? { error: snap.lastError } : {}),
     toolSummary: snap.toolTraces.slice(-10).map(t => ({
@@ -301,13 +311,16 @@ function renderToolValue(value: unknown): string {
 
   if (action === 'list') {
     const list = Array.isArray(rec.sessions) ? rec.sessions : []
-    if (list.length === 0) return 'No OpenCode sessions recorded.'
-    return list
-      .map(item => {
-        const s = item as Record<string, unknown>
-        return `- ${String(s.sessionId)} [${String(s.state)}]${s.label ? ` (${String(s.label)})` : ''} cwd=${String(s.cwd)}`
-      })
-      .join('\n')
+    const monitorLine = typeof rec.monitorUrl === 'string' ? `\nLive Monitor: ${rec.monitorUrl}` : ''
+    if (list.length === 0) return `No OpenCode sessions recorded.${monitorLine}`
+    return (
+      list
+        .map(item => {
+          const s = item as Record<string, unknown>
+          return `- ${String(s.sessionId)} [${String(s.state)}]${s.label ? ` (${String(s.label)})` : ''} cwd=${String(s.cwd)}`
+        })
+        .join('\n') + monitorLine
+    )
   }
 
   if (action === 'stop') {
@@ -317,6 +330,12 @@ function renderToolValue(value: unknown): string {
   const lines: string[] = [
     `OpenCode session: ${String(rec.sessionId ?? '')} (state: ${String(rec.state ?? 'unknown')})`,
   ]
+  if (typeof rec.monitorUrl === 'string') {
+    lines.push(`Live Monitor: ${rec.monitorUrl}`)
+  }
+  if (typeof rec.currentActivity === 'string' && rec.currentActivity.length > 0) {
+    lines.push(`Activity: ${rec.currentActivity}`)
+  }
   if (rec.background === true) {
     lines.push('Running in background. Call `opencode` with `action: "status"` to check progress or `action: "steer"` to redirect.')
   }
