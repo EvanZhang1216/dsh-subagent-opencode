@@ -118,6 +118,7 @@ interface LiveSession {
   lastError?: string | undefined
   toolTraces: OpenCodeToolTrace[]
   lspDiagnostics: OpenCodeDiagnosticEntry[]
+  lastStreamNotifyAt?: number | undefined
   activeAbort?: AbortController | undefined
   activeTurnPromise?: Promise<void> | undefined
 }
@@ -125,8 +126,9 @@ interface LiveSession {
 const MAX_TOOL_TRACES = 20
 const MAX_DIAGNOSTICS = 20
 const DEFAULT_MAX_TURNS = 8
-const DEFAULT_STALL_THRESHOLD_MS = 90_000
+const DEFAULT_STALL_THRESHOLD_MS = 180_000
 const DEFAULT_MAX_CONCURRENT_SESSIONS = 3
+const STREAM_NOTIFY_THROTTLE_MS = 2_000
 
 export interface SessionManagerOptions {
   readonly stateDir: string
@@ -541,6 +543,11 @@ export class OpenCodeSessionManager {
     const live = this.sessions.get(sessionId)
     if (!live) return
 
+    // Any SSE event for this session proves the server/LLM stream is alive.
+    const now = Date.now()
+    live.lastActivityAt = now
+    live.record = { ...live.record, updatedAt: now }
+
     // Unwrap OpenCode 1.x nested `properties.part` payload (e.g. `message.part.updated`).
     const part = props.part && typeof props.part === 'object'
       ? (props.part as Record<string, unknown>)
@@ -607,10 +614,22 @@ export class OpenCodeSessionManager {
     }
 
     if (part.type === 'step-start') {
-      live.lastActivityAt = Date.now()
       live.currentActivity = 'Reasoning next step...'
-      live.record = { ...live.record, updatedAt: live.lastActivityAt }
       this.notify(live)
+      return
+    }
+
+    if (
+      event.type === 'message.part.delta'
+      || part.type === 'reasoning'
+      || part.type === 'text'
+    ) {
+      const isReasoning = part.type === 'reasoning' || props.field === 'reasoning'
+      live.currentActivity = isReasoning ? 'Streaming reasoning...' : 'Streaming response...'
+      if (now - (live.lastStreamNotifyAt ?? 0) >= STREAM_NOTIFY_THROTTLE_MS) {
+        live.lastStreamNotifyAt = now
+        this.notify(live)
+      }
       return
     }
 
@@ -653,7 +672,7 @@ export class OpenCodeSessionManager {
       alerts.push({
         code: 'SESSION_STALLED',
         severity: 'warning',
-        message: `No tool or reasoning activity for ${Math.floor((Date.now() - live.lastActivityAt) / 1000)}s.`,
+        message: `No SSE events (tool, reasoning, or output) received for ${Math.floor((Date.now() - live.lastActivityAt) / 1000)}s.`,
       })
     }
     const maxTurns = this.options.maxTurnsPerSession ?? DEFAULT_MAX_TURNS
@@ -746,6 +765,9 @@ function extractSessionId(props: Record<string, unknown>): string | undefined {
   if (typeof props.sessionId === 'string') return props.sessionId
   const part = props.part as Record<string, unknown> | undefined
   if (part && typeof part.sessionID === 'string') return part.sessionID
+  const info = props.info as Record<string, unknown> | undefined
+  if (info && typeof info.sessionID === 'string') return info.sessionID
+  if (info && typeof info.id === 'string' && info.id.startsWith('ses_')) return info.id
   return undefined
 }
 

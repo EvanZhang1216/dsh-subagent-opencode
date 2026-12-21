@@ -83,3 +83,85 @@ test('provisionWorktree creates isolated branch checkout and cleanupWorktree rem
     await fs.rm(tmpRepo, { recursive: true, force: true })
   }
 })
+
+test('OpenCodeSessionManager refreshes activity on streaming reasoning/delta SSE events (no false stall)', async () => {
+  const { OpenCodeSessionManager } = await import('../src/opencode/session-manager.js')
+  const { OpenCodeClient } = await import('../src/opencode/client.js')
+  const http = await import('node:http')
+
+  let sseRes: import('node:http').ServerResponse | undefined
+  let resolveTurn: (() => void) | undefined
+  const server = http.createServer((req, res) => {
+    const url = req.url ?? '/'
+    if (url.startsWith('/event')) {
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' })
+      sseRes = res
+      return
+    }
+    if (url.startsWith('/session') && req.method === 'POST' && !url.includes('/message')) {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ id: 'ses_stream_alive' }))
+      return
+    }
+    if (url.includes('/message') && req.method === 'POST') {
+      new Promise<void>(r => { resolveTurn = r }).then(() => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ parts: [{ type: 'text', text: 'done' }] }))
+      })
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end('{}')
+  })
+
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', () => r()))
+  const addr = server.address() as { port: number }
+  const client = new OpenCodeClient(`http://127.0.0.1:${addr.port}`)
+  const tmpState = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-stall-test-'))
+
+  const fakeServer = {
+    ensureStarted: async () => client,
+    restart: async () => client,
+    dispose: async () => {},
+  }
+  const noopLogger = { info() {}, warn() {}, error() {}, debug() {} }
+  const manager = new OpenCodeSessionManager(fakeServer as never, noopLogger, {
+    stateDir: tmpState,
+    steerAbortGraceMs: 500,
+    sseWatchdogMs: 10_000,
+    stallThresholdMs: 250,
+  })
+
+  try {
+    const started = await manager.start({
+      cwd: tmpState,
+      prompt: 'long reasoning task',
+      background: true,
+    })
+    assert.equal(started.sessionId, 'ses_stream_alive')
+
+    // Wait 120ms, emit a reasoning delta SSE event, wait another 180ms (total 300ms > 250ms stall threshold)
+    await new Promise(r => setTimeout(r, 120))
+    sseRes?.write(
+      `data: ${JSON.stringify({
+        type: 'message.part.delta',
+        properties: { sessionID: 'ses_stream_alive', field: 'reasoning', delta: 'thinking...' },
+      })}\n\n`,
+    )
+    await new Promise(r => setTimeout(r, 180))
+
+    const status = await manager.getStatus('ses_stream_alive')
+    assert.equal(status.currentActivity, 'Streaming reasoning...')
+    assert.equal(
+      status.alerts.some(a => a.code === 'SESSION_STALLED'),
+      false,
+      'must not fire SESSION_STALLED while reasoning delta SSE events are flowing',
+    )
+  } finally {
+    resolveTurn?.()
+    sseRes?.end()
+    await manager.dispose()
+    server.close()
+    await fs.rm(tmpState, { recursive: true, force: true })
+  }
+})

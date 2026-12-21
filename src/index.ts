@@ -71,7 +71,7 @@ export interface Config {
   autoBackgroundMs?: number
   /** Recommended turn budget per session before surfacing a TURN_BUDGET_REACHED alert (default: `8`). */
   maxTurnsPerSession?: number
-  /** Inactivity duration in ms before surfacing a SESSION_STALLED alert on a running session (default: `90000`). */
+  /** Inactivity duration in ms before surfacing a SESSION_STALLED alert on a running session (default: `180000`). */
   stallThresholdMs?: number
   /** Max concurrent normal OpenCode turns; human followup/steer gets +1 reserved slot (default: `3`, `0` = unlimited). */
   maxConcurrentSessions?: number
@@ -132,7 +132,7 @@ export function resolveConfig(raw: Config = {}): ResolvedPluginConfig {
     monitorPort: assertNonNegativeInt('monitorPort', raw.monitorPort ?? 4099),
     autoBackgroundMs: assertNonNegativeNumber('autoBackgroundMs', raw.autoBackgroundMs ?? 0),
     maxTurnsPerSession: assertNonNegativeInt('maxTurnsPerSession', raw.maxTurnsPerSession ?? 8),
-    stallThresholdMs: assertNonNegativeNumber('stallThresholdMs', raw.stallThresholdMs ?? 90_000),
+    stallThresholdMs: assertNonNegativeNumber('stallThresholdMs', raw.stallThresholdMs ?? 180_000),
     maxConcurrentSessions: assertNonNegativeInt('maxConcurrentSessions', raw.maxConcurrentSessions ?? 3),
     env: raw.env ?? {},
     externalServerUrl: raw.externalServerUrl,
