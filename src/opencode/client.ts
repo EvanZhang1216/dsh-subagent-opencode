@@ -1,8 +1,12 @@
 /**
  * Lightweight, zero-dependency HTTP + SSE client for `opencode serve`.
- * Uses Node 22 built-in `fetch` and `ReadableStream` with a stream watchdog
- * to guard against silent SSE stalls under high concurrency.
+ * Uses `node:http` / `node:https` for JSON turns (avoiding undici `fetch`'s
+ * built-in 5-minute `headersTimeout` on long-running coding turns) and Node 22
+ * streaming with an inactivity watchdog for SSE events.
  */
+
+import http from 'node:http'
+import https from 'node:https'
 
 export interface OpenCodeSessionInfo {
   readonly id: string
@@ -269,16 +273,69 @@ export class OpenCodeClient {
       readonly signal?: AbortSignal | undefined
     },
   ): Promise<T> {
-    const res = await fetch(`${this.baseUrl}${endpoint}`, {
-      method: init.method,
-      ...(init.body !== undefined ? { body: init.body } : {}),
-      ...(init.headers !== undefined ? { headers: init.headers } : {}),
-      ...(init.signal !== undefined ? { signal: init.signal } : {}),
+    const targetUrl = new URL(`${this.baseUrl}${endpoint}`)
+    const transport = targetUrl.protocol === 'https:' ? https : http
+
+    const { statusCode, rawText } = await new Promise<{ statusCode: number; rawText: string }>((resolve, reject) => {
+      if (init.signal?.aborted) {
+        reject(new Error('Request aborted'))
+        return
+      }
+
+      const headers: Record<string, string> = { ...(init.headers ?? {}) }
+      if (init.body !== undefined) {
+        headers['content-length'] = String(Buffer.byteLength(init.body, 'utf8'))
+      }
+
+      const req = transport.request(
+        targetUrl,
+        {
+          method: init.method,
+          headers,
+          // Disable default socket/header timeouts so long multi-step coding turns
+          // are bounded strictly by the caller's AbortSignal rather than undici's 5-min cap.
+          timeout: 0,
+        },
+        res => {
+          const chunks: Buffer[] = []
+          res.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
+          res.on('end', () => {
+            cleanup()
+            resolve({
+              statusCode: res.statusCode ?? 0,
+              rawText: Buffer.concat(chunks).toString('utf8'),
+            })
+          })
+          res.on('error', err => {
+            cleanup()
+            reject(err)
+          })
+        },
+      )
+
+      const onAbort = () => {
+        req.destroy(new Error('Request aborted'))
+      }
+
+      const cleanup = () => {
+        init.signal?.removeEventListener('abort', onAbort)
+      }
+
+      init.signal?.addEventListener('abort', onAbort, { once: true })
+
+      req.on('error', err => {
+        cleanup()
+        reject(err)
+      })
+
+      if (init.body !== undefined) {
+        req.write(init.body)
+      }
+      req.end()
     })
 
-    const rawText = await res.text()
-    if (!res.ok) {
-      throw new OpenCodeHttpError(res.status, endpoint, rawText.slice(0, 300))
+    if (statusCode < 200 || statusCode >= 300) {
+      throw new OpenCodeHttpError(statusCode, endpoint, rawText.slice(0, 300))
     }
     if (rawText.trim().length === 0) {
       return {} as T

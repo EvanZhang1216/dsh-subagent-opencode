@@ -19,8 +19,9 @@ export function buildDelegationGuidance(
       `- Workflow:`,
       `  1. Plan the architecture and acceptance criteria clearly.`,
       `  2. Call \`${toolName}\` with \`action: "start"\` and a concise, self-contained implementation spec (OpenCode has built-in LSP diagnostics and isolated context).`,
-      `  3. Use \`action: "followup"\` on the returned \`session_id\` for iterations/fixes, \`action: "steer"\` to redirect an active background run, and \`action: "status"\` to inspect tool traces and LSP diagnostics.`,
-      `  4. Verify deliverables (read key files or check test output) before reporting completion to the user.`,
+      `  3. For large single-module projects, split into 2-3 focused phases (\`start\` core implementation + typecheck -> \`followup\` tests & docs) instead of one monolithic turn. For independent, non-overlapping directories/modules (or separate git worktrees), launch parallel \`background: true\` sessions and check progress with \`status\`.`,
+      `  4. Use \`action: "followup"\` on the returned \`session_id\` for iterations/fixes, \`action: "steer"\` to redirect an active background run, and \`action: "status"\` to inspect tool traces and LSP diagnostics.`,
+      `  5. Verify deliverables (read key files or check test output) before reporting completion to the user.`,
     ].join('\n')
   }
 
@@ -30,6 +31,7 @@ export function buildDelegationGuidance(
     `- Prefer delegating non-trivial coding work to \`${toolName}\` so the main conversation stays clean while OpenCode executes with built-in LSP diagnostics and isolated context.`,
     `- **Use \`${toolName}\` (\`action: "start"\`) first** for: creating new modules/services/MCP servers, multi-file features, refactoring, bug investigation with code edits, and writing/running test suites.`,
     `- Keep direct local edits only for trivial one-line tweaks or read-only inspection/verification.`,
+    `- For large projects, prefer splitting into focused phases (\`start\` core implementation -> \`followup\` tests & docs) or running parallel \`background: true\` sessions on non-overlapping directories/worktrees, reporting progress via \`status\`.`,
     `- For iterative changes on the same task, continue with \`action: "followup"\` using the returned \`session_id\`; if a background run drifts, redirect it safely with \`action: "steer"\`.`,
   ].join('\n')
 }
