@@ -171,6 +171,7 @@ The parent DSH agent interacts with OpenCode through a single token-efficient to
 | `autoBackgroundMs` | `number` | `0` | Optional cutoff in ms: synchronous turns exceeding this duration seamlessly transition to background without aborting OpenCode. |
 | `maxTurnsPerSession` | `number` | `8` | Turn budget per session before surfacing a `TURN_BUDGET_REACHED` alert. |
 | `stallThresholdMs` | `number` | `90000` | Inactivity window in ms before surfacing a `SESSION_STALLED` alert on an active session. |
+| `maxConcurrentSessions` | `number` | `3` | Max concurrent normal OpenCode turns (`0` = unlimited); human `followup`/`steer` gets `+1` reserved priority slot. |
 | `env` | `Record<string, string>` | `{}` | Additional explicit environment variables forwarded to the child process. |
 
 ---

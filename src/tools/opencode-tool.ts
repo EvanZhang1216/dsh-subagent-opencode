@@ -32,6 +32,8 @@ export interface OpenCodeToolArgs {
   readonly cwd?: string
   readonly model?: string
   readonly label?: string
+  readonly worktree?: boolean
+  readonly cleanup_worktree?: boolean
   readonly background?: boolean
   readonly auto_background_ms?: number
 }
@@ -107,6 +109,14 @@ export function createOpenCodeTool(
           type: 'string',
           description: 'Optional short human-readable task label for `start`.',
         },
+        worktree: {
+          type: 'boolean',
+          description: 'When true on `start`, automatically creates an isolated git worktree branch so parallel OpenCode sessions never conflict.',
+        },
+        cleanup_worktree: {
+          type: 'boolean',
+          description: 'When true on `stop`, removes the temporary git worktree created for this session.',
+        },
         background: {
           type: 'boolean',
           description: 'When true, return immediately while OpenCode continues running; poll with `status`.',
@@ -163,6 +173,7 @@ export function createOpenCodeTool(
             prompt,
             model: args.model,
             label: args.label,
+            worktree: args.worktree,
             background: args.background,
             autoBackgroundMs: args.auto_background_ms,
             signal: exec.signal,
@@ -219,11 +230,12 @@ export function createOpenCodeTool(
         }
         case 'stop': {
           const sessionId = requireNonEmpty(args.session_id, 'session_id', 'stop')
-          await manager.stop(sessionId, exec.signal)
+          await manager.stop(sessionId, exec.signal, { cleanupWorktree: args.cleanup_worktree })
           return {
             action: 'stop',
             sessionId,
             state: 'idle',
+            ...(args.cleanup_worktree ? { worktreeCleaned: true } : {}),
           }
         }
       }
@@ -254,6 +266,8 @@ function parseArgs(raw: unknown): OpenCodeToolArgs {
     ...(typeof obj.cwd === 'string' ? { cwd: obj.cwd } : {}),
     ...(typeof obj.model === 'string' ? { model: obj.model } : {}),
     ...(typeof obj.label === 'string' ? { label: obj.label } : {}),
+    ...(typeof obj.worktree === 'boolean' ? { worktree: obj.worktree } : {}),
+    ...(typeof obj.cleanup_worktree === 'boolean' ? { cleanup_worktree: obj.cleanup_worktree } : {}),
     ...(typeof obj.background === 'boolean' ? { background: obj.background } : {}),
     ...(typeof obj.auto_background_ms === 'number' && Number.isFinite(obj.auto_background_ms) && obj.auto_background_ms >= 0
       ? { auto_background_ms: obj.auto_background_ms }
@@ -280,6 +294,7 @@ function serializeTurnOutcome(
     state: outcome.state,
     background: outcome.background,
     ...(outcome.autoBackgrounded ? { autoBackgrounded: true } : {}),
+    ...(outcome.worktree ? { worktree: outcome.worktree } : {}),
     turnCount: outcome.turnCount,
     ...(monitorUrl ? { monitorUrl } : {}),
     ...(outcome.currentActivity ? { currentActivity: outcome.currentActivity } : {}),
@@ -309,6 +324,7 @@ function serializeSnapshot(
     turnCount: snap.turnCount,
     ...(monitorUrl ? { monitorUrl } : {}),
     ...(snap.label ? { label: snap.label } : {}),
+    ...(snap.worktree ? { worktree: snap.worktree } : {}),
     ...(snap.model ? { model: snap.model } : {}),
     ...(snap.currentActivity ? { currentActivity: snap.currentActivity } : {}),
     output: truncateOutputForParent(snap.lastOutput, maxOutputChars),
@@ -352,6 +368,10 @@ function renderToolValue(value: unknown): string {
   ]
   if (typeof rec.monitorUrl === 'string') {
     lines.push(`Live Monitor: ${rec.monitorUrl}`)
+  }
+  if (rec.worktree && typeof rec.worktree === 'object') {
+    const wt = rec.worktree as Record<string, unknown>
+    lines.push(`Worktree: ${String(wt.branch ?? '')} (${String(wt.worktreePath ?? '')})`)
   }
   if (typeof rec.currentActivity === 'string' && rec.currentActivity.length > 0) {
     lines.push(`Activity: ${rec.currentActivity}`)

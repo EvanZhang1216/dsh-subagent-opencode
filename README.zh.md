@@ -171,6 +171,7 @@ dsh plugin --profile web add dsh-subagent-opencode
 | `autoBackgroundMs` | `number` | `0` | 可选超时自动转后台阈值（ms）：同步轮次超过该时长自动无感切入后台继续运行并返回句柄（默认 `0` 关闭）。 |
 | `maxTurnsPerSession` | `number` | `8` | 单会话建议轮次上限，达到后触发 `TURN_BUDGET_REACHED` 告警提醒验收或升级给人类决策。 |
 | `stallThresholdMs` | `number` | `90000` | 运行中会话无活动超时阈值（ms），超时触发 `SESSION_STALLED` 告警并在面板高亮。 |
+| `maxConcurrentSessions` | `number` | `3` | 普通并行任务最大槽位数（`0` 表示不限制）；人类 `followup`/`steer` 额外享有 `+1` 高优先级保底槽位。 |
 | `env` | `Record<string, string>` | `{}` | 额外显式注入子进程的环境变量。 |
 
 ---

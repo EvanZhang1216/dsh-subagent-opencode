@@ -17,6 +17,8 @@ import {
 } from './client.js'
 import { collectStructuredHandoff, type StructuredHandoff } from './handoff.js'
 import type { OpenCodeServerManager } from './server.js'
+import { ConcurrencySlotPool, type SlotPoolStats, type SlotPriority } from './slots.js'
+import { cleanupWorktree, provisionWorktree, type ProvisionedWorktree } from './worktree.js'
 
 export type SessionState = 'idle' | 'running' | 'steering' | 'error'
 
@@ -34,6 +36,7 @@ export interface PersistedSessionRecord {
   readonly model?: string | undefined
   readonly label?: string | undefined
   readonly turnCount?: number | undefined
+  readonly worktree?: ProvisionedWorktree | undefined
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -44,6 +47,7 @@ export interface SessionStatusSnapshot {
   readonly cwd: string
   readonly model?: string | undefined
   readonly label?: string | undefined
+  readonly worktree?: ProvisionedWorktree | undefined
   readonly turnCount: number
   readonly activeSince?: number | undefined
   readonly currentActivity?: string | undefined
@@ -63,6 +67,7 @@ export interface StartSessionInput {
   readonly prompt: string
   readonly model?: string | undefined
   readonly label?: string | undefined
+  readonly worktree?: boolean | undefined
   readonly background?: boolean | undefined
   readonly autoBackgroundMs?: number | undefined
   readonly signal?: AbortSignal | undefined
@@ -93,6 +98,7 @@ export interface TurnOutcome {
   readonly background: boolean
   readonly autoBackgrounded?: boolean | undefined
   readonly currentActivity?: string | undefined
+  readonly worktree?: ProvisionedWorktree | undefined
   readonly turnCount: number
   readonly toolTraces: readonly OpenCodeToolTrace[]
   readonly lspDiagnostics: readonly OpenCodeDiagnosticEntry[]
@@ -120,6 +126,7 @@ const MAX_TOOL_TRACES = 20
 const MAX_DIAGNOSTICS = 20
 const DEFAULT_MAX_TURNS = 8
 const DEFAULT_STALL_THRESHOLD_MS = 90_000
+const DEFAULT_MAX_CONCURRENT_SESSIONS = 3
 
 export interface SessionManagerOptions {
   readonly stateDir: string
@@ -129,11 +136,13 @@ export interface SessionManagerOptions {
   readonly autoBackgroundMs?: number | undefined
   readonly maxTurnsPerSession?: number | undefined
   readonly stallThresholdMs?: number | undefined
+  readonly maxConcurrentSessions?: number | undefined
 }
 
 export class OpenCodeSessionManager {
   private readonly sessions = new Map<string, LiveSession>()
   private readonly listeners = new Set<SessionManagerListener>()
+  private readonly slotPool: ConcurrencySlotPool
   private readonly indexPath: string
   private loaded = false
   private eventStreamAbort: AbortController | undefined
@@ -144,6 +153,11 @@ export class OpenCodeSessionManager {
     private readonly options: SessionManagerOptions,
   ) {
     this.indexPath = path.join(path.resolve(options.stateDir), 'sessions.json')
+    this.slotPool = new ConcurrencySlotPool(options.maxConcurrentSessions ?? DEFAULT_MAX_CONCURRENT_SESSIONS)
+  }
+
+  slotStats(): SlotPoolStats {
+    return this.slotPool.stats()
   }
 
   subscribe(listener: SessionManagerListener): () => void {
@@ -155,11 +169,19 @@ export class OpenCodeSessionManager {
 
   async start(input: StartSessionInput): Promise<TurnOutcome> {
     await this.ensureIndexLoaded()
-    const client = await this.server.ensureStarted(input.cwd, input.signal)
+
+    let worktree: ProvisionedWorktree | undefined
+    let effectiveCwd = input.cwd
+    if (input.worktree === true) {
+      worktree = await provisionWorktree(input.cwd, input.label)
+      effectiveCwd = worktree.worktreePath
+    }
+
+    const client = await this.server.ensureStarted(effectiveCwd, input.signal)
     this.ensureEventStream(client)
 
     const created = await client.createSession({
-      directory: input.cwd,
+      directory: effectiveCwd,
       ...(input.label ? { title: input.label } : {}),
       ...(input.signal ? { signal: input.signal } : {}),
     })
@@ -167,9 +189,10 @@ export class OpenCodeSessionManager {
     const now = Date.now()
     const record: PersistedSessionRecord = {
       sessionId: created.id,
-      cwd: input.cwd,
+      cwd: effectiveCwd,
       model: input.model ?? this.options.defaultModel,
       label: input.label,
+      ...(worktree ? { worktree } : {}),
       createdAt: now,
       updatedAt: now,
     }
@@ -194,6 +217,7 @@ export class OpenCodeSessionManager {
       input.prompt,
       record.model,
       input.background === true,
+      'normal',
       input.autoBackgroundMs,
       input.signal,
     )
@@ -218,6 +242,7 @@ export class OpenCodeSessionManager {
       input.prompt,
       model,
       input.background === true,
+      'human',
       input.autoBackgroundMs,
       input.signal,
     )
@@ -267,6 +292,7 @@ export class OpenCodeSessionManager {
       input.prompt,
       model,
       input.background === true,
+      'human',
       input.autoBackgroundMs,
       input.signal,
     )
@@ -290,7 +316,11 @@ export class OpenCodeSessionManager {
     return [...this.sessions.values()].map(live => this.toSnapshot(live))
   }
 
-  async stop(sessionId: string, signal?: AbortSignal): Promise<void> {
+  async stop(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: { readonly cleanupWorktree?: boolean | undefined },
+  ): Promise<void> {
     await this.ensureIndexLoaded()
     const live = this.sessions.get(sessionId)
     if (!live) return
@@ -301,6 +331,10 @@ export class OpenCodeSessionManager {
       await client.abort(sessionId, live.record.cwd, signal)
     } catch {
       // Best-effort remote abort.
+    }
+    if (options?.cleanupWorktree && live.record.worktree) {
+      await cleanupWorktree(live.record.worktree)
+      live.record = { ...live.record, worktree: undefined }
     }
     live.state = 'idle'
     live.activeSince = undefined
@@ -325,9 +359,12 @@ export class OpenCodeSessionManager {
     prompt: string,
     model: string | undefined,
     background: boolean,
+    priority: SlotPriority,
     autoBackgroundMs?: number,
     callerSignal?: AbortSignal,
   ): Promise<TurnOutcome> {
+    const releaseSlot = await this.slotPool.acquire(priority, callerSignal)
+
     const turnAbort = new AbortController()
     const now = Date.now()
     live.activeAbort = turnAbort
@@ -380,6 +417,7 @@ export class OpenCodeSessionManager {
         live.lastActivityAt = Date.now()
         if (!detachedToBackground) throw error
       } finally {
+        releaseSlot()
         callerSignal?.removeEventListener('abort', forwardAbort)
         if (live.activeAbort === turnAbort) live.activeAbort = undefined
         if (live.activeTurnPromise === runPromise) live.activeTurnPromise = undefined
@@ -399,6 +437,7 @@ export class OpenCodeSessionManager {
         background: true,
         autoBackgrounded: false,
         currentActivity: live.currentActivity,
+        ...(live.record.worktree ? { worktree: live.record.worktree } : {}),
         turnCount: live.turnCount,
         toolTraces: [...live.toolTraces],
         lspDiagnostics: [...live.lspDiagnostics],
@@ -422,6 +461,7 @@ export class OpenCodeSessionManager {
           background: true,
           autoBackgrounded: true,
           currentActivity: live.currentActivity,
+          ...(live.record.worktree ? { worktree: live.record.worktree } : {}),
           turnCount: live.turnCount,
           toolTraces: [...live.toolTraces],
           lspDiagnostics: [...live.lspDiagnostics],
@@ -446,6 +486,7 @@ export class OpenCodeSessionManager {
       background: false,
       autoBackgrounded: false,
       currentActivity: live.currentActivity,
+      ...(live.record.worktree ? { worktree: live.record.worktree } : {}),
       turnCount: live.turnCount,
       toolTraces: [...live.toolTraces],
       lspDiagnostics: [...live.lspDiagnostics],
@@ -633,6 +674,7 @@ export class OpenCodeSessionManager {
       cwd: live.record.cwd,
       model: live.record.model,
       label: live.record.label,
+      ...(live.record.worktree ? { worktree: live.record.worktree } : {}),
       turnCount: live.turnCount,
       activeSince: live.activeSince,
       currentActivity: live.currentActivity,

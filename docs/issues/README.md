@@ -9,9 +9,9 @@ This directory tracks architectural enhancements, Agent-to-Agent (A2A) collabora
 | [01](01-structured-handoff-protocol.md) | Structured Agent-to-Agent Handoff Protocol | **P0** | `v0.3.0` | Done (`v0.3.0`) |
 | [02](02-review-fix-loop-and-budget.md) | Automated Review–Fix Loop & Iteration Budget | **P1** | `v0.3.0` | Done (`v0.3.0`) |
 | [03](03-active-supervision-and-auto-steer.md) | Active SSE Supervision & Auto-Steer Signals | **P1** | `v0.3.0` | Done (`v0.3.0`) |
-| [04](04-parallel-worktree-isolation.md) | Parallel Multi-Executor & Git Worktree Isolation | **P1** | `v0.4.0` | Planned |
+| [04](04-parallel-worktree-isolation.md) | Parallel Multi-Executor & Git Worktree Isolation | **P1** | `v0.4.0` | Done (`v0.4.0`) |
 | [05](05-windows-console-popup-mitigation.md) | Windows GUI Host Subprocess Console Window Flash | **P2** | Ongoing | Mitigated |
-| [06](06-superagent-execution-slots-and-auto-background.md) | Superagent-Inspired Auto-Backgrounding & Worker Slots | **P1** | `v0.3.0` | Partially Done (`autoBackgroundMs` shipped in `v0.3.0`) |
+| [06](06-superagent-execution-slots-and-auto-background.md) | Superagent-Inspired Auto-Backgrounding & Worker Slots | **P1** | `v0.4.0` | Done (`v0.4.0`) |
 
 ## Core Design Principle
 

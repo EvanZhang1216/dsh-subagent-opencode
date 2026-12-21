@@ -144,7 +144,7 @@ export class OpenCodeLiveMonitor {
     if (req.method === 'GET' && url.pathname === '/api/sessions') {
       const sessions = await this.manager.listSessions()
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
-      res.end(JSON.stringify({ sessions, serverTime: Date.now() }))
+      res.end(JSON.stringify({ sessions, slots: this.manager.slotStats(), serverTime: Date.now() }))
       return
     }
 
@@ -155,7 +155,7 @@ export class OpenCodeLiveMonitor {
         connection: 'keep-alive',
       })
       const sessions = await this.manager.listSessions()
-      res.write(`event: snapshot\ndata: ${JSON.stringify({ sessions, serverTime: Date.now() })}\n\n`)
+      res.write(`event: snapshot\ndata: ${JSON.stringify({ sessions, slots: this.manager.slotStats(), serverTime: Date.now() })}\n\n`)
       this.sseClients.add(res)
 
       const heartbeat = setInterval(() => {
@@ -644,6 +644,7 @@ const DASHBOARD_HTML = `<!doctype html>
             + '<span>' + esc(elapsed) + '</span>'
             + '<span>轮次 #' + (s.turnCount || 0) + '</span>'
             + '<span>' + esc(folderName) + '</span>'
+            + (s.worktree && s.worktree.branch ? '<span style="color:var(--accent)">⎇ ' + esc(s.worktree.branch) + '</span>' : '')
             + (errCount > 0 ? '<span class="lsp-bad">LSP ' + errCount + ' 错误</span>' : '')
           + '</div>'
           + (s.currentActivity ? '<div class="activity-box">' + esc(s.currentActivity) + '</div>' : '')

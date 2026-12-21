@@ -73,6 +73,8 @@ export interface Config {
   maxTurnsPerSession?: number
   /** Inactivity duration in ms before surfacing a SESSION_STALLED alert on a running session (default: `90000`). */
   stallThresholdMs?: number
+  /** Max concurrent normal OpenCode turns; human followup/steer gets +1 reserved slot (default: `3`, `0` = unlimited). */
+  maxConcurrentSessions?: number
   /** Extra explicit environment variables forwarded to the child process. */
   env?: Record<string, string>
   /** Optional externally-managed OpenCode server URL (for testing or remote dev). */
@@ -102,6 +104,7 @@ export interface ResolvedPluginConfig {
   readonly autoBackgroundMs: number
   readonly maxTurnsPerSession: number
   readonly stallThresholdMs: number
+  readonly maxConcurrentSessions: number
   readonly env: Readonly<Record<string, string>>
   readonly externalServerUrl?: string | undefined
 }
@@ -130,6 +133,7 @@ export function resolveConfig(raw: Config = {}): ResolvedPluginConfig {
     autoBackgroundMs: assertNonNegativeNumber('autoBackgroundMs', raw.autoBackgroundMs ?? 0),
     maxTurnsPerSession: assertNonNegativeInt('maxTurnsPerSession', raw.maxTurnsPerSession ?? 8),
     stallThresholdMs: assertNonNegativeNumber('stallThresholdMs', raw.stallThresholdMs ?? 90_000),
+    maxConcurrentSessions: assertNonNegativeInt('maxConcurrentSessions', raw.maxConcurrentSessions ?? 3),
     env: raw.env ?? {},
     externalServerUrl: raw.externalServerUrl,
   }
@@ -160,6 +164,7 @@ export function apply(ctx: DshContext, rawConfig: Config = {}): () => void {
     autoBackgroundMs: config.autoBackgroundMs,
     maxTurnsPerSession: config.maxTurnsPerSession,
     stallThresholdMs: config.stallThresholdMs,
+    maxConcurrentSessions: config.maxConcurrentSessions,
   })
 
   const monitor = config.enableMonitor
