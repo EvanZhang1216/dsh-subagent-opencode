@@ -187,16 +187,34 @@ test('OpenCodeSessionManager supports start, followup, cold resume, SSE traces, 
     assert.equal(started.output, 'echo:ses_1:Implement feature A')
     assert.equal(started.state, 'idle')
 
-    // 2. Push SSE tool trace and LSP diagnostic events
+    // 2. Push OpenCode 1.x nested `properties.part` SSE tool trace + LSP diagnostic events
     await new Promise(r => setTimeout(r, 50))
     mock.pushSseEvent({
       type: 'message.part.updated',
       properties: {
-        sessionID: 'ses_1',
-        type: 'tool',
-        tool: 'edit',
-        status: 'completed',
-        title: 'Updated src/app.ts',
+        part: {
+          sessionID: 'ses_1',
+          type: 'tool',
+          tool: 'edit',
+          state: {
+            status: 'running',
+            input: { filePath: 'src/app.ts' },
+          },
+        },
+      },
+    })
+    mock.pushSseEvent({
+      type: 'message.part.updated',
+      properties: {
+        part: {
+          sessionID: 'ses_1',
+          type: 'tool',
+          tool: 'edit',
+          state: {
+            status: 'completed',
+            title: 'Updated src/app.ts',
+          },
+        },
       },
     })
     mock.pushSseEvent({
@@ -212,8 +230,10 @@ test('OpenCodeSessionManager supports start, followup, cold resume, SSE traces, 
     await new Promise(r => setTimeout(r, 50))
 
     const snap = await manager1.getStatus('ses_1')
-    assert.equal(snap.toolTraces.length, 1)
+    assert.equal(snap.toolTraces.length, 1, 'running -> completed for same tool should collapse cleanly')
     assert.equal(snap.toolTraces[0]?.tool, 'edit')
+    assert.equal(snap.toolTraces[0]?.status, 'completed')
+    assert.equal(snap.toolTraces[0]?.summary, 'Updated src/app.ts')
     assert.equal(snap.lspDiagnostics.length, 1)
     assert.equal(snap.lspDiagnostics[0]?.line, 42)
 

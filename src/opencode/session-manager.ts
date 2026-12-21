@@ -390,30 +390,66 @@ export class OpenCodeSessionManager {
     const live = this.sessions.get(sessionId)
     if (!live) return
 
-    if (event.type.includes('tool') || props.type === 'tool') {
-      const toolName = String(props.tool ?? props.name ?? 'tool')
-      const rawStatus = String(props.status ?? 'running')
+    // Unwrap OpenCode 1.x nested `properties.part` payload (e.g. `message.part.updated`).
+    const part = props.part && typeof props.part === 'object'
+      ? (props.part as Record<string, unknown>)
+      : props
+    const partState = part.state && typeof part.state === 'object'
+      ? (part.state as Record<string, unknown>)
+      : undefined
+
+    if (event.type.includes('tool') || part.type === 'tool') {
+      const toolName = String(part.tool ?? part.name ?? props.tool ?? props.name ?? 'tool')
+      const rawStatus = String(partState?.status ?? part.status ?? props.status ?? 'running')
       const status: OpenCodeToolTrace['status'] =
         rawStatus === 'completed' || rawStatus === 'done'
           ? 'completed'
           : rawStatus === 'error' || rawStatus === 'failed'
             ? 'error'
             : 'running'
-      const summary = typeof props.title === 'string'
-        ? props.title
-        : typeof props.summary === 'string'
-          ? props.summary
-          : undefined
-      live.toolTraces.push({
+
+      const inputObj = partState?.input && typeof partState.input === 'object'
+        ? (partState.input as Record<string, unknown>)
+        : undefined
+      const rawSummary =
+        typeof partState?.title === 'string' && partState.title.trim().length > 0
+          ? partState.title
+          : typeof part.title === 'string' && part.title.trim().length > 0
+            ? part.title
+            : typeof part.summary === 'string' && part.summary.trim().length > 0
+              ? part.summary
+              : typeof inputObj?.filePath === 'string'
+                ? inputObj.filePath
+                : typeof inputObj?.command === 'string'
+                  ? inputObj.command
+                  : undefined
+      const summary = rawSummary ? rawSummary.trim().slice(0, 160) : undefined
+
+      const traceEntry: OpenCodeToolTrace = {
         tool: toolName,
         status,
-        ...(summary ? { summary: summary.slice(0, 160) } : {}),
+        ...(summary ? { summary } : {}),
         timestamp: Date.now(),
-      })
+      }
+
+      // Collapse consecutive updates for the same tool call (pending -> running -> completed).
+      const lastTrace = live.toolTraces[live.toolTraces.length - 1]
+      if (lastTrace && lastTrace.tool === toolName && lastTrace.status === 'running' && status !== 'running') {
+        live.toolTraces[live.toolTraces.length - 1] = traceEntry
+      } else {
+        live.toolTraces.push(traceEntry)
+      }
       if (live.toolTraces.length > MAX_TOOL_TRACES) {
         live.toolTraces.splice(0, live.toolTraces.length - MAX_TOOL_TRACES)
       }
       live.currentActivity = `${toolName} [${status}]${summary ? `: ${summary.slice(0, 100)}` : ''}`
+      live.record = { ...live.record, updatedAt: Date.now() }
+      this.notify(live)
+      return
+    }
+
+    if (part.type === 'step-start') {
+      live.currentActivity = 'Reasoning next step...'
       live.record = { ...live.record, updatedAt: Date.now() }
       this.notify(live)
       return

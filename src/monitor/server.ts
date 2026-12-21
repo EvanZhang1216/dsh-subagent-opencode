@@ -596,26 +596,33 @@ const DASHBOARD_HTML = `<!doctype html>
       totalPill.textContent = '共 ' + list.length + ' 会话';
 
       if (list.length === 0) {
-        app.innerHTML = '<div class="empty"><strong>暂无 OpenCode 会话</strong>在 DeepSeek Harness 中下达编码任务后，这里会实时推送执行进度、工具调用时间线与 LSP 诊断。</div>';
+        app.innerHTML = '<div class="empty"><strong>一切安静</strong>当前没有正在进行的 OpenCode 任务。</div>';
         return;
       }
 
-      app.innerHTML = list.map(s => {
+      // Superagent 005-panel UX: group strictly by human attention priority:
+      // 1) Needs Attention (error / LSP errors) -> 2) Working (running / steering) -> 3) Completed (quietly folded)
+      const attention = list.filter(s => s.state === 'error');
+      const working = list.filter(s => s.state === 'running' || s.state === 'steering');
+      const completed = list.filter(s => s.state === 'idle');
+
+      const renderCard = (s) => {
         const isLive = s.state === 'running' || s.state === 'steering';
-        const stateText = s.state === 'running' ? '运行中' : s.state === 'steering' ? '纠偏中' : s.state === 'error' ? '异常' : '空闲';
-        const elapsed = s.activeSince ? '耗时 ' + fmtDuration(Date.now() - s.activeSince) : '更新于 ' + new Date(s.updatedAt).toLocaleTimeString();
-        const traces = (s.toolTraces || []).slice(-12).reverse();
+        const stateText = s.state === 'running' ? '执行中' : s.state === 'steering' ? '纠偏中' : s.state === 'error' ? '需介入' : '已完成';
+        const elapsed = s.activeSince ? fmtDuration(Date.now() - s.activeSince) : new Date(s.updatedAt).toLocaleTimeString();
+        const traces = (s.toolTraces || []).slice(-10).reverse();
         const diags = s.lspDiagnostics || [];
         const errCount = diags.filter(d => String(d.severity).toLowerCase() === 'error').length;
+        const folderName = String(s.cwd || '').split(/[\\/]/).filter(Boolean).pop() || s.cwd;
 
         const timelineHtml = traces.length > 0
           ? '<ul class="timeline">' + traces.map(t =>
               '<li class="tl-item st-' + esc(t.status) + '"><span class="tl-main"><strong>' + esc(t.tool) + '</strong>' + (t.summary ? ' · ' + esc(t.summary) : '') + '</span><span class="tl-time">' + new Date(t.timestamp).toLocaleTimeString() + '</span></li>'
             ).join('') + '</ul>'
-          : '<div style="color:var(--muted);font-size:12px">等待工具事件...</div>';
+          : '<div style="color:var(--muted);font-size:12px">等待工具活动...</div>';
 
         const diagHtml = diags.length > 0
-          ? '<ul class="timeline">' + diags.slice(-6).map(d =>
+          ? '<ul class="timeline">' + diags.slice(-5).map(d =>
               '<li class="tl-item st-error"><span class="tl-main">' + esc(d.file) + (d.line != null ? ':' + d.line : '') + ' · ' + esc(d.message) + '</span><span class="tl-time">' + esc(d.severity) + '</span></li>'
             ).join('') + '</ul>'
           : '';
@@ -625,29 +632,42 @@ const DASHBOARD_HTML = `<!doctype html>
           + '<div class="card-head">'
             + '<div class="card-title">'
               + '<span class="state-tag ' + esc(s.state) + '">' + (isLive ? '<span class="pulse-dot"></span>' : '') + stateText + '</span>'
-              + '<span>' + esc(s.label || s.sessionId) + '</span>'
+              + '<span>' + esc(s.label || folderName) + '</span>'
             + '</div>'
             + '<div class="actions">'
               + '<button class="btn" onclick="copyId(\\'' + esc(s.sessionId) + '\\', this)">复制 ID</button>'
-              + (isLive ? '<button class="btn btn-danger" onclick="stopSession(\\'' + esc(s.sessionId) + '\\')">停止</button>' : '')
+              + (isLive ? '<button class="btn btn-danger" onclick="if(confirm(\\'确认停止该 OpenCode 任务？\\')) stopSession(\\'' + esc(s.sessionId) + '\\')">停止</button>' : '')
             + '</div>'
           + '</div>'
           + '<div class="meta-row">'
             + '<span>' + esc(elapsed) + '</span>'
             + '<span>轮次 #' + (s.turnCount || 0) + '</span>'
-            + '<span>' + esc(s.model || 'deepseek/deepseek-flash') + '</span>'
-            + '<span>' + esc(s.cwd) + '</span>'
+            + '<span>' + esc(folderName) + '</span>'
+            + (errCount > 0 ? '<span class="lsp-bad">LSP ' + errCount + ' 错误</span>' : '')
           + '</div>'
           + (s.currentActivity ? '<div class="activity-box">' + esc(s.currentActivity) + '</div>' : '')
           + (s.lastError ? '<div class="activity-box err">' + esc(s.lastError) + '</div>' : '')
-          + '<div>'
-            + '<div class="section-label"><span>工具调用时间线</span><span class="' + (errCount > 0 ? 'lsp-bad' : 'lsp-ok') + '">' + (errCount > 0 ? 'LSP ' + errCount + ' 个错误' : 'LSP 正常') + '</span></div>'
-            + timelineHtml
-          + '</div>'
-          + (diagHtml ? '<div><div class="section-label"><span>LSP 诊断详情</span></div>' + diagHtml + '</div>' : '')
-          + (s.lastOutput ? '<details class="output-wrap"><summary>查看最新输出摘要</summary><pre class="output">' + esc(s.lastOutput.slice(0, 2000)) + '</pre></details>' : '')
+          + (isLive || traces.length > 0 ? '<div><div class="section-label"><span>工具时间线</span><span>' + traces.length + ' 步</span></div>' + timelineHtml + '</div>' : '')
+          + (diagHtml ? '<div><div class="section-label"><span>LSP 诊断</span></div>' + diagHtml + '</div>' : '')
+          + '<details class="output-wrap"><summary>详情与输出摘要</summary>'
+            + '<div class="meta-row" style="margin-top:6px"><span>ID: ' + esc(s.sessionId) + '</span><span>模型: ' + esc(s.model || 'deepseek/deepseek-flash') + '</span><span>目录: ' + esc(s.cwd) + '</span></div>'
+            + (s.lastOutput ? '<pre class="output">' + esc(s.lastOutput.slice(0, 2000)) + '</pre>' : '<div style="color:var(--muted);font-size:12px;margin-top:6px">暂无文本输出</div>')
+          + '</details>'
           + '</section>';
-      }).join('');
+      };
+
+      const sections = [];
+      if (attention.length > 0) {
+        sections.push('<div class="section-label"><span style="color:var(--err)">需要介入</span><span>' + attention.length + '</span></div>' + attention.map(renderCard).join(''));
+      }
+      if (working.length > 0) {
+        sections.push('<div class="section-label"><span>正在执行</span><span>' + working.length + '</span></div>' + working.map(renderCard).join(''));
+      }
+      if (completed.length > 0) {
+        const openAttr = (attention.length === 0 && working.length === 0) ? ' open' : '';
+        sections.push('<details class="output-wrap" style="background:transparent;border:none;padding:0"' + openAttr + '><summary class="section-label" style="cursor:pointer;margin-bottom:8px"><span>已完成会话 (' + completed.length + ')</span></summary><div style="display:grid;gap:10px">' + completed.map(renderCard).join('') + '</div></details>');
+      }
+      app.innerHTML = sections.join('');
     }
 
     function connect() {

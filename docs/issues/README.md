@@ -11,6 +11,7 @@ This directory tracks architectural enhancements, Agent-to-Agent (A2A) collabora
 | [03](03-active-supervision-and-auto-steer.md) | Active SSE Supervision & Auto-Steer Signals | **P1** | `v0.2.x` | Planned |
 | [04](04-parallel-worktree-isolation.md) | Parallel Multi-Executor & Git Worktree Isolation | **P1** | `v0.3.0` | Planned |
 | [05](05-windows-console-popup-mitigation.md) | Windows GUI Host Subprocess Console Window Flash | **P2** | Ongoing | Mitigated |
+| [06](06-superagent-execution-slots-and-auto-background.md) | Superagent-Inspired Auto-Backgrounding & Worker Slots | **P1** | `v0.3.0` | Planned |
 
 ## Core Design Principle
 
