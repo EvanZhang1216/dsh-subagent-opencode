@@ -21,7 +21,7 @@ export function buildDelegationGuidance(
       `  2. Call \`${toolName}\` with \`action: "start"\` and a concise, self-contained implementation spec (OpenCode has built-in LSP diagnostics and isolated context).`,
       `  3. For large single-module projects, split into 2-3 focused phases (\`start\` core implementation + typecheck -> \`followup\` tests & docs) instead of one monolithic turn. For independent, non-overlapping directories/modules (or separate git worktrees), launch parallel \`background: true\` sessions and check progress with \`status\`.`,
       `  4. Use \`action: "followup"\` on the returned \`session_id\` for iterations/fixes, \`action: "steer"\` to redirect an active background run, and \`action: "status"\` to inspect tool traces and LSP diagnostics.`,
-      `  5. Verify deliverables (read key files or check test output) before reporting completion to the user.`,
+      `  5. Keep verification token-efficient: run \`typecheck\`/\`test\` and inspect \`git diff --stat\` plus key \`src/\` files only; avoid reading full lengthy test files or long READMEs into the main conversation unless a test fails.`,
     ].join('\n')
   }
 
@@ -33,5 +33,6 @@ export function buildDelegationGuidance(
     `- Keep direct local edits only for trivial one-line tweaks or read-only inspection/verification.`,
     `- For large projects, prefer splitting into focused phases (\`start\` core implementation -> \`followup\` tests & docs) or running parallel \`background: true\` sessions on non-overlapping directories/worktrees, reporting progress via \`status\`.`,
     `- For iterative changes on the same task, continue with \`action: "followup"\` using the returned \`session_id\`; if a background run drifts, redirect it safely with \`action: "steer"\`.`,
+    `- During verification, prefer running \`typecheck\`/\`test\` and checking \`git diff --stat\` or targeted \`src/\` files instead of reading entire generated test suites or long docs into the main context.`,
   ].join('\n')
 }

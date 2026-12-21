@@ -169,6 +169,7 @@ The parent DSH agent interacts with OpenCode through a single token-efficient to
 | `steerAbortGraceMs` | `number` | `4000` | Quiescence wait after `abort` before recycling the server during `steer`. |
 | `sseWatchdogMs` | `number` | `30000` | Inactivity watchdog interval for the SSE event stream. |
 | `turnTimeoutMs` | `number` | — | Optional cooperative tool timeout budget forwarded to DSH. |
+| `maxOutputChars` | `number` | `8000` | Maximum characters returned per OpenCode turn output to keep parent context compact. |
 | `env` | `Record<string, string>` | `{}` | Additional explicit environment variables forwarded to the child process. |
 
 ---

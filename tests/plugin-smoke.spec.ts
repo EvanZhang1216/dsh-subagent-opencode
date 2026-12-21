@@ -9,6 +9,7 @@ import {
   formatSafeDiagnostic,
   inject,
   name,
+  truncateOutputForParent,
   type DshContext,
   type DshSubagentProvider,
   type DshToolDefinition,
@@ -148,4 +149,16 @@ test('apply injects systemPrompt delegation guidance according to delegationMode
   const d3 = apply(makeCtx(), { delegationMode: 'passive' })
   assert.equal(sections.length, 2)
   d3()
+})
+
+test('truncateOutputForParent preserves head and tail within maxChars budget', () => {
+  const short = 'hello'
+  assert.equal(truncateOutputForParent(short, 1000), short)
+
+  const long = `HEAD_MARKER_${'a'.repeat(5000)}_TAIL_MARKER`
+  const clipped = truncateOutputForParent(long, 600)
+  assert.ok(clipped.length < long.length)
+  assert.ok(clipped.startsWith('HEAD_MARKER_'))
+  assert.ok(clipped.endsWith('_TAIL_MARKER'))
+  assert.match(clipped, /truncated \d+ chars/)
 })

@@ -60,6 +60,8 @@ export interface Config {
   sseWatchdogMs?: number
   /** Optional cooperative tool timeout budget in milliseconds. */
   turnTimeoutMs?: number
+  /** Maximum characters returned per OpenCode turn output to protect parent context (default: `8000`). */
+  maxOutputChars?: number
   /** Extra explicit environment variables forwarded to the child process. */
   env?: Record<string, string>
   /** Optional externally-managed OpenCode server URL (for testing or remote dev). */
@@ -83,6 +85,7 @@ export interface ResolvedPluginConfig {
   readonly steerAbortGraceMs: number
   readonly sseWatchdogMs: number
   readonly turnTimeoutMs?: number | undefined
+  readonly maxOutputChars: number
   readonly env: Readonly<Record<string, string>>
   readonly externalServerUrl?: string | undefined
 }
@@ -105,6 +108,7 @@ export function resolveConfig(raw: Config = {}): ResolvedPluginConfig {
     steerAbortGraceMs: assertPositive('steerAbortGraceMs', raw.steerAbortGraceMs ?? 4_000),
     sseWatchdogMs: assertPositive('sseWatchdogMs', raw.sseWatchdogMs ?? 30_000),
     turnTimeoutMs: raw.turnTimeoutMs !== undefined ? assertPositive('turnTimeoutMs', raw.turnTimeoutMs) : undefined,
+    maxOutputChars: assertPositive('maxOutputChars', raw.maxOutputChars ?? 8000),
     env: raw.env ?? {},
     externalServerUrl: raw.externalServerUrl,
   }
@@ -143,6 +147,7 @@ export function apply(ctx: DshContext, rawConfig: Config = {}): () => void {
       turnTimeoutMs: config.turnTimeoutMs,
       ctx,
       delegationMode: config.delegationMode,
+      maxOutputChars: config.maxOutputChars,
     }),
   )
   if (typeof toolDisposer === 'function') disposers.push(toolDisposer)
@@ -205,5 +210,10 @@ function assertPositive(field: string, value: number): number {
 export * from './dsh-adapter/index.js'
 export * from './opencode/index.js'
 export { OpenCodeSubagentProvider } from './subagent/provider.js'
-export { createOpenCodeTool, type OpenCodeToolAction, type OpenCodeToolArgs } from './tools/opencode-tool.js'
+export {
+  createOpenCodeTool,
+  truncateOutputForParent,
+  type OpenCodeToolAction,
+  type OpenCodeToolArgs,
+} from './tools/opencode-tool.js'
 export { buildDelegationGuidance, type DelegationMode } from './tools/prompt-guidance.js'

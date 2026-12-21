@@ -40,6 +40,18 @@ export interface CreateOpenCodeToolOptions {
   readonly turnTimeoutMs?: number | undefined
   readonly ctx?: Pick<DshContext, 'get'> | undefined
   readonly delegationMode?: DelegationMode | undefined
+  readonly maxOutputChars?: number | undefined
+}
+
+const DEFAULT_MAX_OUTPUT_CHARS = 8000
+
+export function truncateOutputForParent(text: string, maxChars: number): string {
+  if (maxChars <= 0 || text.length <= maxChars) return text
+  const headChars = Math.max(200, Math.floor(maxChars * 0.65))
+  const tailChars = Math.max(100, maxChars - headChars - 80)
+  const omitted = text.length - headChars - tailChars
+  if (omitted <= 0) return text
+  return `${text.slice(0, headChars)}\n\n...[truncated ${omitted} chars to keep parent context compact]...\n\n${text.slice(-tailChars)}`
 }
 
 export function createOpenCodeTool(
@@ -47,6 +59,7 @@ export function createOpenCodeTool(
   options: CreateOpenCodeToolOptions,
 ): DshToolDefinition {
   const mode = options.delegationMode ?? 'prefer'
+  const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS
   const lead =
     mode === 'aggressive'
       ? 'Primary coding executor (use this for all code writing, multi-file edits, new modules/MCPs, refactoring, and test runs instead of manual step-by-step local edits).'
@@ -145,7 +158,7 @@ export function createOpenCodeTool(
             background: args.background,
             signal: exec.signal,
           })
-          return serializeTurnOutcome('start', outcome)
+          return serializeTurnOutcome('start', outcome, maxOutputChars)
         }
         case 'followup': {
           const sessionId = requireNonEmpty(args.session_id, 'session_id', 'followup')
@@ -157,7 +170,7 @@ export function createOpenCodeTool(
             background: args.background,
             signal: exec.signal,
           })
-          return serializeTurnOutcome('followup', outcome)
+          return serializeTurnOutcome('followup', outcome, maxOutputChars)
         }
         case 'steer': {
           const sessionId = requireNonEmpty(args.session_id, 'session_id', 'steer')
@@ -169,12 +182,12 @@ export function createOpenCodeTool(
             background: args.background,
             signal: exec.signal,
           })
-          return serializeTurnOutcome('steer', outcome)
+          return serializeTurnOutcome('steer', outcome, maxOutputChars)
         }
         case 'status': {
           const sessionId = requireNonEmpty(args.session_id, 'session_id', 'status')
           const snap = await manager.getStatus(sessionId)
-          return serializeSnapshot('status', snap)
+          return serializeSnapshot('status', snap, maxOutputChars)
         }
         case 'list': {
           const sessions = await manager.listSessions()
@@ -238,13 +251,17 @@ function requireNonEmpty(value: string | undefined, field: string, action: strin
   return value.trim()
 }
 
-function serializeTurnOutcome(action: OpenCodeToolAction, outcome: TurnOutcome): Record<string, unknown> {
+function serializeTurnOutcome(
+  action: OpenCodeToolAction,
+  outcome: TurnOutcome,
+  maxOutputChars: number,
+): Record<string, unknown> {
   return {
     action,
     sessionId: outcome.sessionId,
     state: outcome.state,
     background: outcome.background,
-    output: outcome.output,
+    output: truncateOutputForParent(outcome.output, maxOutputChars),
     toolSummary: outcome.toolTraces.slice(-10).map(t => ({
       tool: t.tool,
       status: t.status,
@@ -254,7 +271,11 @@ function serializeTurnOutcome(action: OpenCodeToolAction, outcome: TurnOutcome):
   }
 }
 
-function serializeSnapshot(action: OpenCodeToolAction, snap: SessionStatusSnapshot): Record<string, unknown> {
+function serializeSnapshot(
+  action: OpenCodeToolAction,
+  snap: SessionStatusSnapshot,
+  maxOutputChars: number,
+): Record<string, unknown> {
   return {
     action,
     sessionId: snap.sessionId,
@@ -262,7 +283,7 @@ function serializeSnapshot(action: OpenCodeToolAction, snap: SessionStatusSnapsh
     cwd: snap.cwd,
     ...(snap.label ? { label: snap.label } : {}),
     ...(snap.model ? { model: snap.model } : {}),
-    output: snap.lastOutput,
+    output: truncateOutputForParent(snap.lastOutput, maxOutputChars),
     ...(snap.lastError ? { error: snap.lastError } : {}),
     toolSummary: snap.toolTraces.slice(-10).map(t => ({
       tool: t.tool,

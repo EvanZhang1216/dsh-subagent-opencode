@@ -169,6 +169,7 @@ dsh plugin add github:EvanZhang1216/dsh-subagent-opencode
 | `steerAbortGraceMs` | `number` | `4000` | `steer` 中断后等待停稳的超时阈值，超时则自动回收重建 Server（ms）。 |
 | `sseWatchdogMs` | `number` | `30000` | SSE 事件流空闲看门狗检测间隔（ms）。 |
 | `turnTimeoutMs` | `number` | — | 可选协作式工具超时预算（ms）。 |
+| `maxOutputChars` | `number` | `8000` | 单轮回传给父代理的最大输出字符数（默认 8000，超长时保留头尾摘要以控制主上下文成本）。 |
 | `env` | `Record<string, string>` | `{}` | 额外显式注入子进程的环境变量。 |
 
 ---
