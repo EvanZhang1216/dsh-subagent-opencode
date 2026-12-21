@@ -138,10 +138,25 @@ dsh plugin --profile web add dsh-subagent-opencode
 // 4. 查询执行进度、近期工具轨迹与 LSP 诊断摘要
 { "action": "status", "session_id": "ses_1" }
 
-// 5. 列出全部托管会话 / 终止当前轮次
+// 5. 零轮询汇聚并行波次
+{ "action": "wait", "session_ids": ["ses_1", "ses_2"], "wait_mode": "all" }
+
+// 6. 列出全部托管会话 / 终止当前轮次（可选清理临时 worktree）
 { "action": "list" }
-{ "action": "stop", "session_id": "ses_1" }
+{ "action": "stop", "session_id": "ses_1", "cleanup_worktree": true }
 ```
+
+---
+
+## 工程边界：何时单 Agent vs 何时用 OpenCode（SDD）
+
+多 Agent 编排并非银弹——在同模型强耦合单文件上强行切分反而会增加编排开销。`dsh-subagent-opencode` 默认采用 **`delegationMode: 'selective'`**，遵循 **SDD（Subagent-Driven Development）** 工程边界：
+
+- **留在 DSH（单 Agent）**：局部小改、单文件微调或强耦合小脚本。
+- **委派给 OpenCode（SDD 波次）**：
+  1. **异构模型协同**：DSH 负责规划、拆解与审代码（如 DeepSeek），OpenCode 挂载顶级编程模型（如 Claude Sonnet/Opus、Codex）执行重活。
+  2. **解耦并行波次**：先将共享接口/规范写入磁盘（`SPEC.md` / `src/types.ts`），对互不冲突的模块并行发起 `background: true`（同仓库改共享文件加 `worktree: true`），再通过一次 `action: "wait"` 零轮询汇聚结果。
+  3. **写-审分离与主上下文保护**：把海量终端报错和编译调试隔离在 OpenCode 内，DSH 以全新上下文独立复核 `Structured Handoff` 与 diff。
 
 ---
 
@@ -155,7 +170,7 @@ dsh plugin --profile web add dsh-subagent-opencode
 | `inheritUserConfig` | `boolean` | `false` | 为 `false` 时隔离 `XDG_CONFIG_HOME` / `XDG_DATA_HOME`，避免本机配置干扰。 |
 | `stateDir` | `string` | `~/.dsh/plugins/dsh-subagent-opencode` | 隔离配置与持久化 `sessions.json` 存放目录。 |
 | `toolName` | `string` | `'opencode'` | 轨道 A 注册到 `ctx.tools` 的工具名称。 |
-| `delegationMode` | `'prefer' \| 'aggressive' \| 'passive'` | `'prefer'` | 控制向 `ctx.systemPrompt` 注入的委派引导强度：`'prefer'` 优先委派中大型编码/MCP/重构任务；`'aggressive'` 几乎全部编码强制委派；`'passive'` 不注入引导。 |
+| `delegationMode` | `'selective' \| 'prefer' \| 'aggressive' \| 'passive'` | `'selective'` | 控制向 `ctx.systemPrompt` 注入的 SDD 委派策略：`'selective'` 按场景触发（默认）；`'prefer'` 优先委派中大型编码；`'aggressive'` 强制委派；`'passive'` 不注入引导。 |
 | `enableSubagentProvider` | `boolean` | `true` | 是否同时启用轨道 B（注册到 `ctx.subagents`）。 |
 | `providerName` | `string` | `'opencode'` | 轨道 B 在 `ctx.subagents` 上的注册名。 |
 | `hostname` | `string` | `'127.0.0.1'` | 托管 `opencode serve` 绑定的本地地址。 |
@@ -166,11 +181,12 @@ dsh plugin --profile web add dsh-subagent-opencode
 | `sseWatchdogMs` | `number` | `30000` | SSE 事件流空闲看门狗检测间隔（ms）。 |
 | `turnTimeoutMs` | `number` | — | 可选协作式工具超时预算（ms）。 |
 | `maxOutputChars` | `number` | `8000` | 单轮回传给父代理的最大输出字符数（默认 8000，超长时保留头尾摘要以控制主上下文成本）。 |
+| `maxPromptChars` | `number` | `6000` | 单次委派 `prompt` 长度硬上限（`0` 表示不限制），杜绝巨型单次 prompt，倒逼共享契约落盘后拆小任务派发。 |
 | `enableMonitor` | `boolean` | `true` | 是否启动插件内置的零依赖 **Live Monitor 实时进度看板**（默认 `http://127.0.0.1:4099`，实时查看工具时间线、LSP 诊断、耗时并支持一键 Stop）。 |
 | `monitorPort` | `number` | `4099` | Live Monitor 优先监听的本地端口（端口被占用时自动回退到随机空闲端口）。 |
 | `autoBackgroundMs` | `number` | `0` | 可选超时自动转后台阈值（ms）：同步轮次超过该时长自动无感切入后台继续运行并返回句柄（默认 `0` 关闭）。 |
 | `maxTurnsPerSession` | `number` | `8` | 单会话建议轮次上限，达到后触发 `TURN_BUDGET_REACHED` 告警提醒验收或升级给人类决策。 |
-| `stallThresholdMs` | `number` | `90000` | 运行中会话无活动超时阈值（ms），超时触发 `SESSION_STALLED` 告警并在面板高亮。 |
+| `stallThresholdMs` | `number` | `180000` | 运行中会话完全无任何 SSE 事件的超时阈值（ms），超时触发 `SESSION_STALLED` 告警并在面板高亮。 |
 | `maxConcurrentSessions` | `number` | `3` | 普通并行任务最大槽位数（`0` 表示不限制）；人类 `followup`/`steer` 额外享有 `+1` 高优先级保底槽位。 |
 | `env` | `Record<string, string>` | `{}` | 额外显式注入子进程的环境变量。 |
 
@@ -198,7 +214,8 @@ npm run build       # 构建 dist/ ESM 产物与 .d.ts 类型声明
 - [x] 持久化 Session 索引与跨重启自动冷恢复
 - [x] 安全 `steer` 状态机与 Server 卡死自动回收重建
 - [x] 默认 XDG 环境隔离与零明文落盘凭证透传
-- [ ] 可选的按 Session 维度 git worktree 目录隔离助手
+- [x] 可选的按 Session 维度 git worktree 目录隔离助手（`worktree: true` / `cleanup_worktree: true`）
+- [x] 零轮询并行波次汇聚（`action: "wait"`）与 `maxPromptChars` 契约落盘硬护栏
 - [ ] 适配 DSH 未来原生工具流式进度回调
 - [ ] 可插拔多执行器适配器（如在 OpenCode 之外平滑扩展 Pi RPC 后端）
 

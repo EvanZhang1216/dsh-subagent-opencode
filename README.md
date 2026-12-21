@@ -138,10 +138,25 @@ The parent DSH agent interacts with OpenCode through a single token-efficient to
 // 4. Inspect progress, recent tool activity, and LSP diagnostics
 { "action": "status", "session_id": "ses_1" }
 
-// 5. List all managed sessions or stop an active turn
+// 5. Join parallel background waves without polling
+{ "action": "wait", "session_ids": ["ses_1", "ses_2"], "wait_mode": "all" }
+
+// 6. List all managed sessions or stop an active turn (optionally cleaning worktree)
 { "action": "list" }
-{ "action": "stop", "session_id": "ses_1" }
+{ "action": "stop", "session_id": "ses_1", "cleanup_worktree": true }
 ```
+
+---
+
+## When to Use Single Agent vs. OpenCode SDD
+
+Multi-agent orchestration is **not** a silver bullet — splitting tightly-coupled code on the same model often adds coordination overhead without speed gains. `dsh-subagent-opencode` defaults to **`delegationMode: 'selective'`** following **Subagent-Driven Development (SDD)**:
+
+- **Keep in DSH (Single Agent)**: small local edits, tightly-coupled single-file changes, or quick scripts where shared context matters most.
+- **Delegate to OpenCode (SDD Waves)**:
+  1. **Heterogeneous Model Routing**: DSH handles planning, architecture, and review (e.g., DeepSeek), while OpenCode runs a specialized frontier coding model (e.g., Claude Sonnet/Opus, Codex).
+  2. **Decoupled Parallel Waves**: write shared contracts/types to disk first (`SPEC.md` / `src/types.ts`), fan out disjoint modules in parallel (`background: true` + optional `worktree: true`), and join cleanly in one call via `action: "wait"`.
+  3. **Fresh-Context Writer / Reviewer Separation**: keep the parent conversation lean while OpenCode absorbs compiler/test noise, then let DSH independently audit the `Structured Handoff` and diff.
 
 ---
 
@@ -155,7 +170,7 @@ The parent DSH agent interacts with OpenCode through a single token-efficient to
 | `inheritUserConfig` | `boolean` | `false` | When `false`, isolates `XDG_CONFIG_HOME` / `XDG_DATA_HOME` so `~/.config/opencode` cannot pollute runs. |
 | `stateDir` | `string` | `~/.dsh/plugins/dsh-subagent-opencode` | Persistent directory for isolated OpenCode data and `sessions.json`. |
 | `toolName` | `string` | `'opencode'` | Model-facing tool name registered on `ctx.tools` (Track A). |
-| `delegationMode` | `'prefer' \| 'aggressive' \| 'passive'` | `'prefer'` | Controls system prompt routing guidance so DSH proactively delegates coding tasks to OpenCode (`'passive'` disables prompt injection). |
+| `delegationMode` | `'selective' \| 'prefer' \| 'aggressive' \| 'passive'` | `'selective'` | Controls SDD routing guidance injected into `ctx.systemPrompt` (`'selective'` delegates by scenario; `'passive'` disables prompt injection). |
 | `enableSubagentProvider` | `boolean` | `true` | Whether to also register the Track B one-shot provider on `ctx.subagents`. |
 | `providerName` | `string` | `'opencode'` | Registry name on `ctx.subagents` when Track B is enabled. |
 | `hostname` | `string` | `'127.0.0.1'` | Loopback bind address for managed `opencode serve`. |
@@ -166,11 +181,12 @@ The parent DSH agent interacts with OpenCode through a single token-efficient to
 | `sseWatchdogMs` | `number` | `30000` | Inactivity watchdog interval for the SSE event stream. |
 | `turnTimeoutMs` | `number` | — | Optional cooperative tool timeout budget forwarded to DSH. |
 | `maxOutputChars` | `number` | `8000` | Maximum characters returned per OpenCode turn output to keep parent context compact. |
+| `maxPromptChars` | `number` | `6000` | Hard character cap per delegated prompt (`0` = unlimited) to prevent monolithic prompt dumps and enforce on-disk contracts. |
 | `enableMonitor` | `boolean` | `true` | Starts the built-in zero-dependency Live Monitor dashboard (`http://127.0.0.1:4099`) for real-time tool timelines, LSP diagnostics, and one-click Stop. |
 | `monitorPort` | `number` | `4099` | Preferred loopback port for Live Monitor (automatically falls back to an ephemeral port if busy). |
 | `autoBackgroundMs` | `number` | `0` | Optional cutoff in ms: synchronous turns exceeding this duration seamlessly transition to background without aborting OpenCode. |
 | `maxTurnsPerSession` | `number` | `8` | Turn budget per session before surfacing a `TURN_BUDGET_REACHED` alert. |
-| `stallThresholdMs` | `number` | `90000` | Inactivity window in ms before surfacing a `SESSION_STALLED` alert on an active session. |
+| `stallThresholdMs` | `number` | `180000` | Inactivity window in ms (zero SSE events of any kind) before surfacing a `SESSION_STALLED` alert on an active session. |
 | `maxConcurrentSessions` | `number` | `3` | Max concurrent normal OpenCode turns (`0` = unlimited); human `followup`/`steer` gets `+1` reserved priority slot. |
 | `env` | `Record<string, string>` | `{}` | Additional explicit environment variables forwarded to the child process. |
 
@@ -198,7 +214,8 @@ npm run build       # Emit dist/ ESM bundle + .d.ts declarations
 - [x] Persisted session index & automatic cold resume
 - [x] Safe `steer` state machine with server-recycle recovery
 - [x] Isolated XDG environment & zero-secret-on-disk credential forwarding
-- [ ] Optional per-session git worktree isolation helper
+- [x] Optional per-session git worktree isolation helper (`worktree: true` / `cleanup_worktree: true`)
+- [x] Zero-polling parallel wave join (`action: "wait"`) & `maxPromptChars` on-disk contract guardrail
 - [ ] Streaming progress adapter when DSH exposes live tool-progress hooks
 - [ ] Pluggable multi-executor adapter interface (e.g., Pi RPC backend alongside OpenCode)
 

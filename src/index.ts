@@ -37,8 +37,9 @@ export interface Config {
   /** Name of the Track A multi-action tool registered on `ctx.tools` (default: `opencode`). */
   toolName?: string
   /**
-   * How proactively DSH's parent agent delegates coding tasks to OpenCode via `ctx.systemPrompt`:
-   * - `'prefer'` (default): delegate non-trivial coding/multi-file/MCP/test tasks first
+   * How DSH's parent agent delegates coding work to OpenCode via `ctx.systemPrompt`:
+   * - `'selective'` (default): SDD mode — DSH handles simple tweaks directly and delegates complex/multi-module/parallel/isolated-review work in focused waves
+   * - `'prefer'`: proactively delegate most non-trivial coding/multi-file/test tasks
    * - `'aggressive'`: route virtually all code writing and test runs to OpenCode
    * - `'passive'`: do not inject system prompt routing guidance
    */
@@ -63,6 +64,8 @@ export interface Config {
   turnTimeoutMs?: number
   /** Maximum characters returned per OpenCode turn output to protect parent context (default: `8000`). */
   maxOutputChars?: number
+  /** Hard character limit per delegated prompt to prevent monolithic dumps; write shared contracts to disk instead (default: `6000`, `0` = unlimited). */
+  maxPromptChars?: number
   /** Enable built-in zero-dependency Live Monitor dashboard (default: `true`). */
   enableMonitor?: boolean
   /** Preferred loopback port for Live Monitor dashboard (default: `4099`; falls back to ephemeral if busy). */
@@ -99,6 +102,7 @@ export interface ResolvedPluginConfig {
   readonly sseWatchdogMs: number
   readonly turnTimeoutMs?: number | undefined
   readonly maxOutputChars: number
+  readonly maxPromptChars: number
   readonly enableMonitor: boolean
   readonly monitorPort: number
   readonly autoBackgroundMs: number
@@ -117,7 +121,7 @@ export function resolveConfig(raw: Config = {}): ResolvedPluginConfig {
     inheritUserConfig: raw.inheritUserConfig ?? false,
     stateDir: raw.stateDir ?? defaultStateDir(),
     toolName: raw.toolName && raw.toolName.trim().length > 0 ? raw.toolName.trim() : 'opencode',
-    delegationMode: raw.delegationMode ?? 'prefer',
+    delegationMode: raw.delegationMode ?? 'selective',
     enableSubagentProvider: raw.enableSubagentProvider ?? true,
     providerName: raw.providerName && raw.providerName.trim().length > 0 ? raw.providerName.trim() : 'opencode',
     hostname: raw.hostname ?? '127.0.0.1',
@@ -128,6 +132,7 @@ export function resolveConfig(raw: Config = {}): ResolvedPluginConfig {
     sseWatchdogMs: assertPositive('sseWatchdogMs', raw.sseWatchdogMs ?? 30_000),
     turnTimeoutMs: raw.turnTimeoutMs !== undefined ? assertPositive('turnTimeoutMs', raw.turnTimeoutMs) : undefined,
     maxOutputChars: assertPositive('maxOutputChars', raw.maxOutputChars ?? 8000),
+    maxPromptChars: assertNonNegativeInt('maxPromptChars', raw.maxPromptChars ?? 6000),
     enableMonitor: raw.enableMonitor ?? true,
     monitorPort: assertNonNegativeInt('monitorPort', raw.monitorPort ?? 4099),
     autoBackgroundMs: assertNonNegativeNumber('autoBackgroundMs', raw.autoBackgroundMs ?? 0),
@@ -188,6 +193,7 @@ export function apply(ctx: DshContext, rawConfig: Config = {}): () => void {
       ctx,
       delegationMode: config.delegationMode,
       maxOutputChars: config.maxOutputChars,
+      maxPromptChars: config.maxPromptChars,
       getMonitorUrl: () => monitor?.url,
     }),
   )

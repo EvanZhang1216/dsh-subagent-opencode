@@ -20,14 +20,18 @@ import type {
   OpenCodeSessionManager,
   SessionStatusSnapshot,
   TurnOutcome,
+  WaitMode,
 } from '../opencode/index.js'
 import type { DelegationMode } from './prompt-guidance.js'
 
-export type OpenCodeToolAction = 'start' | 'followup' | 'steer' | 'status' | 'list' | 'stop'
+export type OpenCodeToolAction = 'start' | 'followup' | 'steer' | 'status' | 'wait' | 'list' | 'stop'
 
 export interface OpenCodeToolArgs {
   readonly action: OpenCodeToolAction
   readonly session_id?: string
+  readonly session_ids?: readonly string[]
+  readonly wait_mode?: WaitMode
+  readonly timeout_ms?: number
   readonly prompt?: string
   readonly cwd?: string
   readonly model?: string
@@ -44,10 +48,12 @@ export interface CreateOpenCodeToolOptions {
   readonly ctx?: Pick<DshContext, 'get'> | undefined
   readonly delegationMode?: DelegationMode | undefined
   readonly maxOutputChars?: number | undefined
+  readonly maxPromptChars?: number | undefined
   readonly getMonitorUrl?: () => string | undefined
 }
 
 const DEFAULT_MAX_OUTPUT_CHARS = 8000
+const DEFAULT_MAX_PROMPT_CHARS = 6000
 
 export function truncateOutputForParent(text: string, maxChars: number): string {
   if (maxChars <= 0 || text.length <= maxChars) return text
@@ -62,20 +68,23 @@ export function createOpenCodeTool(
   manager: OpenCodeSessionManager,
   options: CreateOpenCodeToolOptions,
 ): DshToolDefinition {
-  const mode = options.delegationMode ?? 'prefer'
+  const mode = options.delegationMode ?? 'selective'
   const maxOutputChars = options.maxOutputChars ?? DEFAULT_MAX_OUTPUT_CHARS
+  const maxPromptChars = options.maxPromptChars ?? DEFAULT_MAX_PROMPT_CHARS
   const lead =
     mode === 'aggressive'
-      ? 'Primary coding executor (use this for all code writing, multi-file edits, new modules/MCPs, refactoring, and test runs instead of manual step-by-step local edits).'
+      ? 'Primary coding executor (delegate coding implementation, multi-file edits, refactoring, and test runs in focused SDD waves).'
       : mode === 'prefer'
-        ? 'Preferred high-execution coding engine (use this first for non-trivial code implementation, new modules/MCPs, multi-file edits, refactoring, and test suites).'
-        : 'Delegate coding and implementation tasks to OpenCode.'
+        ? 'Preferred high-execution coding engine (delegate non-trivial multi-file implementation and test suites in focused SDD waves).'
+        : mode === 'selective'
+          ? 'Specialized coding executor for Subagent-Driven Development (SDD): delegate focused, bounded subtasks after writing shared contracts/specs to disk, or fan out independent modules in parallel.'
+          : 'Delegate coding and implementation tasks to OpenCode.'
 
   return {
     name: options.toolName,
     description:
       `${lead} Powered by OpenCode with built-in LSP diagnostics, file editing, and shell execution in an isolated context. `
-      + 'Supports multi-turn sessions (`start`, `followup`), safe mid-turn redirection (`steer`), progress inspection (`status`, `list`), and cancellation (`stop`).',
+      + 'Supports multi-turn sessions (`start`, `followup`), zero-polling parallel join (`wait`), safe mid-turn redirection (`steer`), progress inspection (`status`, `list`), and cancellation (`stop`).',
     parameters: {
       type: 'object',
       additionalProperties: false,
@@ -83,19 +92,38 @@ export function createOpenCodeTool(
       properties: {
         action: {
           type: 'string',
-          enum: ['start', 'followup', 'steer', 'status', 'list', 'stop'],
+          enum: ['start', 'followup', 'steer', 'status', 'wait', 'list', 'stop'],
           description:
             'Operation to perform: `start` creates a new OpenCode session; `followup` continues an idle/cold session; '
+            + '`wait` blocks without polling until one or all background sessions settle; '
             + '`steer` safely interrupts an active turn and redirects it; `status` inspects progress/tool traces/LSP diagnostics; '
             + '`list` enumerates sessions; `stop` cancels an active turn.',
         },
         session_id: {
           type: 'string',
-          description: 'Target OpenCode session id (required for `followup`, `steer`, `status`, and `stop`).',
+          description: 'Target OpenCode session id (required for `followup`, `steer`, `status`, and `stop`; optional single target for `wait`).',
+        },
+        session_ids: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'List of OpenCode session ids to join in `wait` (for parallel wave fan-in).',
+        },
+        wait_mode: {
+          type: 'string',
+          enum: ['all', 'any'],
+          description: 'For `wait`: `"all"` (default) waits until every target session settles; `"any"` returns as soon as the first one settles.',
+        },
+        timeout_ms: {
+          type: 'number',
+          description: 'Optional timeout in milliseconds for `wait` (omitted waits until completion).',
         },
         prompt: {
           type: 'string',
-          description: 'Task or follow-up/steering instruction (required for `start`, `followup`, and `steer`).',
+          description:
+            `Focused task or follow-up/steering instruction (required for \`start\`, \`followup\`, and \`steer\`). `
+            + (maxPromptChars > 0
+              ? `Keep prompts concise (hard limit: ${maxPromptChars} chars): write shared interfaces/specs to disk (e.g. SPEC.md or src/types.ts) first and reference them instead of pasting full code into the prompt.`
+              : 'Keep prompts focused on a single cohesive subtask and reference on-disk spec/type files.'),
         },
         cwd: {
           type: 'string',
@@ -119,7 +147,7 @@ export function createOpenCodeTool(
         },
         background: {
           type: 'boolean',
-          description: 'When true, return immediately while OpenCode continues running; poll with `status`.',
+          description: 'When true, return immediately while OpenCode continues running; join parallel runs with `action: "wait"` (avoid polling `status`).',
         },
         auto_background_ms: {
           type: 'number',
@@ -166,7 +194,7 @@ export function createOpenCodeTool(
 
       switch (args.action) {
         case 'start': {
-          const prompt = requireNonEmpty(args.prompt, 'prompt', 'start')
+          const prompt = enforcePromptLimit(requireNonEmpty(args.prompt, 'prompt', 'start'), maxPromptChars)
           const cwd = resolveCwdFromToolExec(exec, options.ctx, args.cwd)
           const outcome = await manager.start({
             cwd,
@@ -182,7 +210,7 @@ export function createOpenCodeTool(
         }
         case 'followup': {
           const sessionId = requireNonEmpty(args.session_id, 'session_id', 'followup')
-          const prompt = requireNonEmpty(args.prompt, 'prompt', 'followup')
+          const prompt = enforcePromptLimit(requireNonEmpty(args.prompt, 'prompt', 'followup'), maxPromptChars)
           const outcome = await manager.followup({
             sessionId,
             prompt,
@@ -195,7 +223,7 @@ export function createOpenCodeTool(
         }
         case 'steer': {
           const sessionId = requireNonEmpty(args.session_id, 'session_id', 'steer')
-          const prompt = requireNonEmpty(args.prompt, 'prompt', 'steer')
+          const prompt = enforcePromptLimit(requireNonEmpty(args.prompt, 'prompt', 'steer'), maxPromptChars)
           const outcome = await manager.steer({
             sessionId,
             prompt,
@@ -210,6 +238,32 @@ export function createOpenCodeTool(
           const sessionId = requireNonEmpty(args.session_id, 'session_id', 'status')
           const snap = await manager.getStatus(sessionId)
           return serializeSnapshot('status', snap, maxOutputChars, options.getMonitorUrl?.())
+        }
+        case 'wait': {
+          const ids = [
+            ...(args.session_ids ?? []),
+            ...(args.session_id ? [args.session_id] : []),
+          ]
+          if (ids.length === 0) {
+            throw new Error('dsh-subagent-opencode: "session_ids" (or "session_id") is required for action "wait"')
+          }
+          const result = await manager.waitForSessions({
+            sessionIds: ids,
+            mode: args.wait_mode,
+            timeoutMs: args.timeout_ms,
+            signal: exec.signal,
+          })
+          const monitorUrl = options.getMonitorUrl?.()
+          const perSessionBudget = Math.max(1200, Math.floor(maxOutputChars / Math.max(1, result.sessions.length)))
+          return {
+            action: 'wait',
+            mode: result.mode,
+            timedOut: result.timedOut,
+            completedIds: result.completedIds,
+            pendingIds: result.pendingIds,
+            ...(monitorUrl ? { monitorUrl } : {}),
+            sessions: result.sessions.map(s => serializeSnapshot('status', s, perSessionBudget)),
+          }
         }
         case 'list': {
           const sessions = await manager.listSessions()
@@ -254,14 +308,25 @@ function parseArgs(raw: unknown): OpenCodeToolArgs {
     && action !== 'followup'
     && action !== 'steer'
     && action !== 'status'
+    && action !== 'wait'
     && action !== 'list'
     && action !== 'stop'
   ) {
     throw new Error(`dsh-subagent-opencode: unsupported action "${String(action)}"`)
   }
+  const sessionIds = Array.isArray(obj.session_ids)
+    ? obj.session_ids.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    : undefined
+  const waitMode: WaitMode | undefined =
+    obj.wait_mode === 'all' || obj.wait_mode === 'any' ? obj.wait_mode : undefined
   return {
     action,
     ...(typeof obj.session_id === 'string' ? { session_id: obj.session_id } : {}),
+    ...(sessionIds && sessionIds.length > 0 ? { session_ids: sessionIds } : {}),
+    ...(waitMode ? { wait_mode: waitMode } : {}),
+    ...(typeof obj.timeout_ms === 'number' && Number.isFinite(obj.timeout_ms) && obj.timeout_ms > 0
+      ? { timeout_ms: obj.timeout_ms }
+      : {}),
     ...(typeof obj.prompt === 'string' ? { prompt: obj.prompt } : {}),
     ...(typeof obj.cwd === 'string' ? { cwd: obj.cwd } : {}),
     ...(typeof obj.model === 'string' ? { model: obj.model } : {}),
@@ -273,6 +338,17 @@ function parseArgs(raw: unknown): OpenCodeToolArgs {
       ? { auto_background_ms: obj.auto_background_ms }
       : {}),
   }
+}
+
+function enforcePromptLimit(prompt: string, maxPromptChars: number): string {
+  if (maxPromptChars > 0 && prompt.length > maxPromptChars) {
+    throw new Error(
+      `dsh-subagent-opencode: prompt length (${prompt.length} chars) exceeds maxPromptChars (${maxPromptChars}). `
+      + 'Write shared specs/interfaces to disk (e.g. SPEC.md or src/types.ts) first, '
+      + 'then dispatch smaller focused tasks referencing those files.',
+    )
+  }
+  return prompt
 }
 
 function requireNonEmpty(value: string | undefined, field: string, action: string): string {
@@ -363,6 +439,20 @@ function renderToolValue(value: unknown): string {
     return `Stopped OpenCode session ${String(rec.sessionId)}.`
   }
 
+  if (action === 'wait') {
+    const mode = String(rec.mode ?? 'all')
+    const timedOut = rec.timedOut === true
+    const completed = Array.isArray(rec.completedIds) ? rec.completedIds.map(String) : []
+    const pending = Array.isArray(rec.pendingIds) ? rec.pendingIds.map(String) : []
+    const sessions = Array.isArray(rec.sessions) ? rec.sessions : []
+    const header = [
+      `OpenCode wait (${mode}): ${timedOut ? 'TIMED OUT' : 'SETTLED'} — completed=${completed.length}, pending=${pending.length}`,
+      ...(typeof rec.monitorUrl === 'string' ? [`Live Monitor: ${rec.monitorUrl}`] : []),
+    ]
+    const blocks = sessions.map(item => `---\n${renderToolValue(item)}`)
+    return [...header, ...blocks].join('\n')
+  }
+
   const lines: string[] = [
     `OpenCode session: ${String(rec.sessionId ?? '')} (state: ${String(rec.state ?? 'unknown')})`,
   ]
@@ -379,8 +469,8 @@ function renderToolValue(value: unknown): string {
   if (rec.background === true) {
     lines.push(
       rec.autoBackgrounded === true
-        ? 'Turn exceeded auto-background threshold and is continuing in background. Check `status` or open Live Monitor, or use `steer` to redirect.'
-        : 'Running in background. Call `opencode` with `action: "status"` to check progress or `action: "steer"` to redirect.',
+        ? 'Turn exceeded auto-background threshold and is continuing in background. Use `action: "wait"` to join when ready, check Live Monitor, or use `steer` to redirect.'
+        : 'Running in background. Call `opencode` with `action: "wait"` (passing `session_ids`) to join without polling, or `action: "steer"` to redirect.',
     )
   }
 

@@ -106,6 +106,23 @@ export interface TurnOutcome {
   readonly handoff?: StructuredHandoff | undefined
 }
 
+export type WaitMode = 'all' | 'any'
+
+export interface WaitSessionsInput {
+  readonly sessionIds: readonly string[]
+  readonly mode?: WaitMode | undefined
+  readonly timeoutMs?: number | undefined
+  readonly signal?: AbortSignal | undefined
+}
+
+export interface WaitSessionsOutcome {
+  readonly mode: WaitMode
+  readonly timedOut: boolean
+  readonly completedIds: readonly string[]
+  readonly pendingIds: readonly string[]
+  readonly sessions: readonly SessionStatusSnapshot[]
+}
+
 interface LiveSession {
   record: PersistedSessionRecord
   state: SessionState
@@ -316,6 +333,82 @@ export class OpenCodeSessionManager {
   async listSessions(): Promise<readonly SessionStatusSnapshot[]> {
     await this.ensureIndexLoaded()
     return [...this.sessions.values()].map(live => this.toSnapshot(live))
+  }
+
+  /**
+   * Block until one (`any`) or all (`all`, default) target sessions reach a settled
+   * state (`idle` or `error`), or until `timeoutMs` expires. Eliminates polling loops
+   * when fanning out parallel background OpenCode tasks.
+   */
+  async waitForSessions(input: WaitSessionsInput): Promise<WaitSessionsOutcome> {
+    await this.ensureIndexLoaded()
+    const uniqueIds = [...new Set(input.sessionIds.map(id => id.trim()).filter(Boolean))]
+    if (uniqueIds.length === 0) {
+      throw new Error('waitForSessions requires at least one sessionId.')
+    }
+    const mode: WaitMode = input.mode ?? 'all'
+    const lives = await Promise.all(uniqueIds.map(id => this.requireSession(id)))
+    const watchedSet = new Set(uniqueIds)
+
+    const isSettled = (live: LiveSession): boolean =>
+      live.state === 'idle' || live.state === 'error'
+    const isConditionMet = (): boolean =>
+      mode === 'any' ? lives.some(isSettled) : lives.every(isSettled)
+
+    let timedOut = false
+    if (!isConditionMet()) {
+      if (input.signal?.aborted) {
+        throw new Error('Wait aborted by caller.')
+      }
+      timedOut = await new Promise<boolean>((resolve, reject) => {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const cleanup = () => {
+          unsubscribe()
+          if (timer !== undefined) clearTimeout(timer)
+          input.signal?.removeEventListener('abort', onAbort)
+        }
+        const onAbort = () => {
+          cleanup()
+          reject(new Error('Wait aborted by caller.'))
+        }
+        const unsubscribe = this.subscribe(snapshot => {
+          if (!watchedSet.has(snapshot.sessionId)) return
+          if (isConditionMet()) {
+            cleanup()
+            resolve(false)
+          }
+        })
+        if (input.timeoutMs !== undefined && input.timeoutMs > 0) {
+          timer = setTimeout(() => {
+            cleanup()
+            resolve(true)
+          }, input.timeoutMs)
+          timer.unref?.()
+        }
+        input.signal?.addEventListener('abort', onAbort, { once: true })
+        // Re-check after subscribing in case state changed synchronously before subscribe.
+        if (isConditionMet()) {
+          cleanup()
+          resolve(false)
+        }
+      })
+    }
+
+    const sessions = await Promise.all(uniqueIds.map(id => this.getStatus(id)))
+    const completedIds = sessions
+      .filter(s => s.state === 'idle' || s.state === 'error')
+      .map(s => s.sessionId)
+    const pendingIds = sessions
+      .filter(s => s.state === 'running' || s.state === 'steering')
+      .map(s => s.sessionId)
+
+    return {
+      mode,
+      timedOut,
+      completedIds,
+      pendingIds,
+      sessions,
+    }
   }
 
   async stop(
