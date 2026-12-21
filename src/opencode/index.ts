@@ -1,5 +1,6 @@
 export * from './binary.js'
 export * from './client.js'
 export * from './config-builder.js'
+export * from './handoff.js'
 export * from './server.js'
 export * from './session-manager.js'

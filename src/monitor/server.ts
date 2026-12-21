@@ -601,10 +601,11 @@ const DASHBOARD_HTML = `<!doctype html>
       }
 
       // Superagent 005-panel UX: group strictly by human attention priority:
-      // 1) Needs Attention (error / LSP errors) -> 2) Working (running / steering) -> 3) Completed (quietly folded)
-      const attention = list.filter(s => s.state === 'error');
-      const working = list.filter(s => s.state === 'running' || s.state === 'steering');
-      const completed = list.filter(s => s.state === 'idle');
+      // 1) Needs Attention (error or active alerts) -> 2) Working (running / steering) -> 3) Completed (quietly folded)
+      const hasAlerts = s => Array.isArray(s.alerts) && s.alerts.length > 0;
+      const attention = list.filter(s => s.state === 'error' || hasAlerts(s));
+      const working = list.filter(s => (s.state === 'running' || s.state === 'steering') && !hasAlerts(s));
+      const completed = list.filter(s => s.state === 'idle' && !hasAlerts(s));
 
       const renderCard = (s) => {
         const isLive = s.state === 'running' || s.state === 'steering';
@@ -647,6 +648,7 @@ const DASHBOARD_HTML = `<!doctype html>
           + '</div>'
           + (s.currentActivity ? '<div class="activity-box">' + esc(s.currentActivity) + '</div>' : '')
           + (s.lastError ? '<div class="activity-box err">' + esc(s.lastError) + '</div>' : '')
+          + ((s.alerts || []).length > 0 ? (s.alerts || []).map(a => '<div class="activity-box err">[' + esc(a.code) + '] ' + esc(a.message) + '</div>').join('') : '')
           + (isLive || traces.length > 0 ? '<div><div class="section-label"><span>工具时间线</span><span>' + traces.length + ' 步</span></div>' + timelineHtml + '</div>' : '')
           + (diagHtml ? '<div><div class="section-label"><span>LSP 诊断</span></div>' + diagHtml + '</div>' : '')
           + '<details class="output-wrap"><summary>详情与输出摘要</summary>'

@@ -168,6 +168,9 @@ The parent DSH agent interacts with OpenCode through a single token-efficient to
 | `maxOutputChars` | `number` | `8000` | Maximum characters returned per OpenCode turn output to keep parent context compact. |
 | `enableMonitor` | `boolean` | `true` | Starts the built-in zero-dependency Live Monitor dashboard (`http://127.0.0.1:4099`) for real-time tool timelines, LSP diagnostics, and one-click Stop. |
 | `monitorPort` | `number` | `4099` | Preferred loopback port for Live Monitor (automatically falls back to an ephemeral port if busy). |
+| `autoBackgroundMs` | `number` | `0` | Optional cutoff in ms: synchronous turns exceeding this duration seamlessly transition to background without aborting OpenCode. |
+| `maxTurnsPerSession` | `number` | `8` | Turn budget per session before surfacing a `TURN_BUDGET_REACHED` alert. |
+| `stallThresholdMs` | `number` | `90000` | Inactivity window in ms before surfacing a `SESSION_STALLED` alert on an active session. |
 | `env` | `Record<string, string>` | `{}` | Additional explicit environment variables forwarded to the child process. |
 
 ---

@@ -67,6 +67,12 @@ export interface Config {
   enableMonitor?: boolean
   /** Preferred loopback port for Live Monitor dashboard (default: `4099`; falls back to ephemeral if busy). */
   monitorPort?: number
+  /** Optional cutoff in ms: synchronous turns running longer seamlessly transition to background (default: `0` = disabled). */
+  autoBackgroundMs?: number
+  /** Recommended turn budget per session before surfacing a TURN_BUDGET_REACHED alert (default: `8`). */
+  maxTurnsPerSession?: number
+  /** Inactivity duration in ms before surfacing a SESSION_STALLED alert on a running session (default: `90000`). */
+  stallThresholdMs?: number
   /** Extra explicit environment variables forwarded to the child process. */
   env?: Record<string, string>
   /** Optional externally-managed OpenCode server URL (for testing or remote dev). */
@@ -93,6 +99,9 @@ export interface ResolvedPluginConfig {
   readonly maxOutputChars: number
   readonly enableMonitor: boolean
   readonly monitorPort: number
+  readonly autoBackgroundMs: number
+  readonly maxTurnsPerSession: number
+  readonly stallThresholdMs: number
   readonly env: Readonly<Record<string, string>>
   readonly externalServerUrl?: string | undefined
 }
@@ -118,6 +127,9 @@ export function resolveConfig(raw: Config = {}): ResolvedPluginConfig {
     maxOutputChars: assertPositive('maxOutputChars', raw.maxOutputChars ?? 8000),
     enableMonitor: raw.enableMonitor ?? true,
     monitorPort: assertNonNegativeInt('monitorPort', raw.monitorPort ?? 4099),
+    autoBackgroundMs: assertNonNegativeNumber('autoBackgroundMs', raw.autoBackgroundMs ?? 0),
+    maxTurnsPerSession: assertNonNegativeInt('maxTurnsPerSession', raw.maxTurnsPerSession ?? 8),
+    stallThresholdMs: assertNonNegativeNumber('stallThresholdMs', raw.stallThresholdMs ?? 90_000),
     env: raw.env ?? {},
     externalServerUrl: raw.externalServerUrl,
   }
@@ -145,6 +157,9 @@ export function apply(ctx: DshContext, rawConfig: Config = {}): () => void {
     defaultModel: config.defaultModel,
     steerAbortGraceMs: config.steerAbortGraceMs,
     sseWatchdogMs: config.sseWatchdogMs,
+    autoBackgroundMs: config.autoBackgroundMs,
+    maxTurnsPerSession: config.maxTurnsPerSession,
+    stallThresholdMs: config.stallThresholdMs,
   })
 
   const monitor = config.enableMonitor
@@ -232,6 +247,13 @@ function assertPositive(field: string, value: number): number {
 function assertNonNegativeInt(field: string, value: number): number {
   if (!Number.isInteger(value) || value < 0 || value > 65535) {
     throw new Error(`dsh-subagent-opencode: ${field} must be an integer between 0 and 65535`)
+  }
+  return value
+}
+
+function assertNonNegativeNumber(field: string, value: number): number {
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error(`dsh-subagent-opencode: ${field} must be a non-negative finite number`)
   }
   return value
 }

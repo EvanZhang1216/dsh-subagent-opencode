@@ -15,15 +15,25 @@ import {
   type OpenCodeEvent,
   type OpenCodeToolTrace,
 } from './client.js'
+import { collectStructuredHandoff, type StructuredHandoff } from './handoff.js'
 import type { OpenCodeServerManager } from './server.js'
 
 export type SessionState = 'idle' | 'running' | 'steering' | 'error'
+
+export type SessionAlertCode = 'REPEATED_TOOL_ERROR' | 'SESSION_STALLED' | 'TURN_BUDGET_REACHED'
+
+export interface SessionAlert {
+  readonly code: SessionAlertCode
+  readonly severity: 'warning' | 'error'
+  readonly message: string
+}
 
 export interface PersistedSessionRecord {
   readonly sessionId: string
   readonly cwd: string
   readonly model?: string | undefined
   readonly label?: string | undefined
+  readonly turnCount?: number | undefined
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -41,6 +51,8 @@ export interface SessionStatusSnapshot {
   readonly lastError?: string | undefined
   readonly toolTraces: readonly OpenCodeToolTrace[]
   readonly lspDiagnostics: readonly OpenCodeDiagnosticEntry[]
+  readonly alerts: readonly SessionAlert[]
+  readonly handoff?: StructuredHandoff | undefined
   readonly updatedAt: number
 }
 
@@ -52,6 +64,7 @@ export interface StartSessionInput {
   readonly model?: string | undefined
   readonly label?: string | undefined
   readonly background?: boolean | undefined
+  readonly autoBackgroundMs?: number | undefined
   readonly signal?: AbortSignal | undefined
 }
 
@@ -60,6 +73,7 @@ export interface FollowupSessionInput {
   readonly prompt: string
   readonly model?: string | undefined
   readonly background?: boolean | undefined
+  readonly autoBackgroundMs?: number | undefined
   readonly signal?: AbortSignal | undefined
 }
 
@@ -68,6 +82,7 @@ export interface SteerSessionInput {
   readonly prompt: string
   readonly model?: string | undefined
   readonly background?: boolean | undefined
+  readonly autoBackgroundMs?: number | undefined
   readonly signal?: AbortSignal | undefined
 }
 
@@ -76,8 +91,13 @@ export interface TurnOutcome {
   readonly state: SessionState
   readonly output: string
   readonly background: boolean
+  readonly autoBackgrounded?: boolean | undefined
+  readonly currentActivity?: string | undefined
+  readonly turnCount: number
   readonly toolTraces: readonly OpenCodeToolTrace[]
   readonly lspDiagnostics: readonly OpenCodeDiagnosticEntry[]
+  readonly alerts: readonly SessionAlert[]
+  readonly handoff?: StructuredHandoff | undefined
 }
 
 interface LiveSession {
@@ -85,6 +105,8 @@ interface LiveSession {
   state: SessionState
   turnCount: number
   activeSince?: number | undefined
+  lastActivityAt: number
+  consecutiveToolErrors: number
   currentActivity?: string | undefined
   lastOutput: string
   lastError?: string | undefined
@@ -96,12 +118,17 @@ interface LiveSession {
 
 const MAX_TOOL_TRACES = 20
 const MAX_DIAGNOSTICS = 20
+const DEFAULT_MAX_TURNS = 8
+const DEFAULT_STALL_THRESHOLD_MS = 90_000
 
 export interface SessionManagerOptions {
   readonly stateDir: string
   readonly defaultModel?: string | undefined
   readonly steerAbortGraceMs: number
   readonly sseWatchdogMs: number
+  readonly autoBackgroundMs?: number | undefined
+  readonly maxTurnsPerSession?: number | undefined
+  readonly stallThresholdMs?: number | undefined
 }
 
 export class OpenCodeSessionManager {
@@ -151,6 +178,8 @@ export class OpenCodeSessionManager {
       record,
       state: 'idle',
       turnCount: 0,
+      lastActivityAt: now,
+      consecutiveToolErrors: 0,
       lastOutput: '',
       toolTraces: [],
       lspDiagnostics: [],
@@ -159,7 +188,15 @@ export class OpenCodeSessionManager {
     this.notify(live)
     await this.persistIndex()
 
-    return this.executeTurn(live, client, input.prompt, record.model, input.background === true, input.signal)
+    return this.executeTurn(
+      live,
+      client,
+      input.prompt,
+      record.model,
+      input.background === true,
+      input.autoBackgroundMs,
+      input.signal,
+    )
   }
 
   async followup(input: FollowupSessionInput): Promise<TurnOutcome> {
@@ -175,7 +212,15 @@ export class OpenCodeSessionManager {
 
     const client = await this.ensureColdResumed(live, input.signal)
     const model = input.model ?? live.record.model ?? this.options.defaultModel
-    return this.executeTurn(live, client, input.prompt, model, input.background === true, input.signal)
+    return this.executeTurn(
+      live,
+      client,
+      input.prompt,
+      model,
+      input.background === true,
+      input.autoBackgroundMs,
+      input.signal,
+    )
   }
 
   /**
@@ -216,13 +261,28 @@ export class OpenCodeSessionManager {
     }
 
     const model = input.model ?? live.record.model ?? this.options.defaultModel
-    return this.executeTurn(live, client, input.prompt, model, input.background === true, input.signal)
+    return this.executeTurn(
+      live,
+      client,
+      input.prompt,
+      model,
+      input.background === true,
+      input.autoBackgroundMs,
+      input.signal,
+    )
   }
 
   async getStatus(sessionId: string): Promise<SessionStatusSnapshot> {
     await this.ensureIndexLoaded()
     const live = await this.requireSession(sessionId)
-    return this.toSnapshot(live)
+    const snap = this.toSnapshot(live)
+    const handoff = await collectStructuredHandoff({
+      cwd: live.record.cwd,
+      diagnostics: live.lspDiagnostics,
+      turnCount: live.turnCount,
+      maxTurnsPerSession: this.options.maxTurnsPerSession ?? DEFAULT_MAX_TURNS,
+    })
+    return { ...snap, handoff }
   }
 
   async listSessions(): Promise<readonly SessionStatusSnapshot[]> {
@@ -265,18 +325,25 @@ export class OpenCodeSessionManager {
     prompt: string,
     model: string | undefined,
     background: boolean,
+    autoBackgroundMs?: number,
     callerSignal?: AbortSignal,
   ): Promise<TurnOutcome> {
     const turnAbort = new AbortController()
+    const now = Date.now()
     live.activeAbort = turnAbort
     live.state = 'running'
     live.turnCount += 1
-    live.activeSince = Date.now()
+    live.activeSince = now
+    live.lastActivityAt = now
+    live.consecutiveToolErrors = 0
     live.currentActivity = `Turn #${live.turnCount}: processing prompt...`
     live.lastError = undefined
     this.notify(live)
 
+    let detachedToBackground = background
+
     const forwardAbort = () => {
+      if (detachedToBackground) return
       turnAbort.abort()
       // Notify remote OpenCode server so cancelling a synchronous turn in DSH
       // also stops background model/tool execution instead of burning tokens.
@@ -298,6 +365,7 @@ export class OpenCodeSessionManager {
         live.lastOutput = res.text
         live.state = 'idle'
         live.activeSince = undefined
+        live.lastActivityAt = Date.now()
         live.currentActivity = `Turn #${live.turnCount} completed`
       } catch (error: unknown) {
         if (turnAbort.signal.aborted) {
@@ -309,12 +377,13 @@ export class OpenCodeSessionManager {
           live.currentActivity = `Error: ${live.lastError.slice(0, 120)}`
         }
         live.activeSince = undefined
-        if (!background) throw error
+        live.lastActivityAt = Date.now()
+        if (!detachedToBackground) throw error
       } finally {
         callerSignal?.removeEventListener('abort', forwardAbort)
         if (live.activeAbort === turnAbort) live.activeAbort = undefined
         if (live.activeTurnPromise === runPromise) live.activeTurnPromise = undefined
-        live.record = { ...live.record, model, updatedAt: Date.now() }
+        live.record = { ...live.record, model, turnCount: live.turnCount, updatedAt: Date.now() }
         this.notify(live)
         await this.persistIndex().catch(() => undefined)
       }
@@ -328,19 +397,60 @@ export class OpenCodeSessionManager {
         state: live.state,
         output: '',
         background: true,
+        autoBackgrounded: false,
+        currentActivity: live.currentActivity,
+        turnCount: live.turnCount,
         toolTraces: [...live.toolTraces],
         lspDiagnostics: [...live.lspDiagnostics],
+        alerts: this.computeAlerts(live),
+      }
+    }
+
+    const effectiveAutoBg = autoBackgroundMs ?? this.options.autoBackgroundMs ?? 0
+    if (effectiveAutoBg > 0) {
+      const finishedInTime = await waitForPromiseWithTimeout(runPromise, effectiveAutoBg)
+      if (!finishedInTime) {
+        // Seamlessly transition to background without interrupting OpenCode.
+        detachedToBackground = true
+        callerSignal?.removeEventListener('abort', forwardAbort)
+        // Suppress unhandled rejection if background turn later fails.
+        void runPromise.catch(() => undefined)
+        return {
+          sessionId: live.record.sessionId,
+          state: live.state,
+          output: '',
+          background: true,
+          autoBackgrounded: true,
+          currentActivity: live.currentActivity,
+          turnCount: live.turnCount,
+          toolTraces: [...live.toolTraces],
+          lspDiagnostics: [...live.lspDiagnostics],
+          alerts: this.computeAlerts(live),
+        }
       }
     }
 
     await runPromise
+
+    const handoff = await collectStructuredHandoff({
+      cwd: live.record.cwd,
+      diagnostics: live.lspDiagnostics,
+      turnCount: live.turnCount,
+      maxTurnsPerSession: this.options.maxTurnsPerSession ?? DEFAULT_MAX_TURNS,
+    })
+
     return {
       sessionId: live.record.sessionId,
       state: live.state,
       output: live.lastOutput,
       background: false,
+      autoBackgrounded: false,
+      currentActivity: live.currentActivity,
+      turnCount: live.turnCount,
       toolTraces: [...live.toolTraces],
       lspDiagnostics: [...live.lspDiagnostics],
+      alerts: this.computeAlerts(live),
+      handoff,
     }
   }
 
@@ -439,18 +549,26 @@ export class OpenCodeSessionManager {
       } else {
         live.toolTraces.push(traceEntry)
       }
+      if (status === 'error') {
+        live.consecutiveToolErrors += 1
+      } else if (status === 'completed') {
+        live.consecutiveToolErrors = 0
+      }
+
       if (live.toolTraces.length > MAX_TOOL_TRACES) {
         live.toolTraces.splice(0, live.toolTraces.length - MAX_TOOL_TRACES)
       }
+      live.lastActivityAt = Date.now()
       live.currentActivity = `${toolName} [${status}]${summary ? `: ${summary.slice(0, 100)}` : ''}`
-      live.record = { ...live.record, updatedAt: Date.now() }
+      live.record = { ...live.record, updatedAt: live.lastActivityAt }
       this.notify(live)
       return
     }
 
     if (part.type === 'step-start') {
+      live.lastActivityAt = Date.now()
       live.currentActivity = 'Reasoning next step...'
-      live.record = { ...live.record, updatedAt: Date.now() }
+      live.record = { ...live.record, updatedAt: live.lastActivityAt }
       this.notify(live)
       return
     }
@@ -476,6 +594,38 @@ export class OpenCodeSessionManager {
     }
   }
 
+  private computeAlerts(live: LiveSession): SessionAlert[] {
+    const alerts: SessionAlert[] = []
+    if (live.consecutiveToolErrors >= 3) {
+      alerts.push({
+        code: 'REPEATED_TOOL_ERROR',
+        severity: 'error',
+        message: `${live.consecutiveToolErrors} consecutive tool errors detected; consider steering or stopping.`,
+      })
+    }
+    const stallMs = this.options.stallThresholdMs ?? DEFAULT_STALL_THRESHOLD_MS
+    if (
+      (live.state === 'running' || live.state === 'steering')
+      && stallMs > 0
+      && Date.now() - live.lastActivityAt >= stallMs
+    ) {
+      alerts.push({
+        code: 'SESSION_STALLED',
+        severity: 'warning',
+        message: `No tool or reasoning activity for ${Math.floor((Date.now() - live.lastActivityAt) / 1000)}s.`,
+      })
+    }
+    const maxTurns = this.options.maxTurnsPerSession ?? DEFAULT_MAX_TURNS
+    if (maxTurns > 0 && live.turnCount >= maxTurns) {
+      alerts.push({
+        code: 'TURN_BUDGET_REACHED',
+        severity: 'warning',
+        message: `Session reached ${live.turnCount}/${maxTurns} turns; review deliverables or escalate unresolved blockers to the user.`,
+      })
+    }
+    return alerts
+  }
+
   private toSnapshot(live: LiveSession): SessionStatusSnapshot {
     return {
       sessionId: live.record.sessionId,
@@ -490,6 +640,7 @@ export class OpenCodeSessionManager {
       lastError: live.lastError,
       toolTraces: [...live.toolTraces],
       lspDiagnostics: [...live.lspDiagnostics],
+      alerts: this.computeAlerts(live),
       updatedAt: live.record.updatedAt,
     }
   }
@@ -526,7 +677,9 @@ export class OpenCodeSessionManager {
             this.sessions.set(rec.sessionId, {
               record: rec,
               state: 'idle',
-              turnCount: 0,
+              turnCount: typeof rec.turnCount === 'number' ? rec.turnCount : 0,
+              lastActivityAt: rec.updatedAt || Date.now(),
+              consecutiveToolErrors: 0,
               lastOutput: '',
               toolTraces: [],
               lspDiagnostics: [],

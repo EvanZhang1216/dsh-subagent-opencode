@@ -33,6 +33,7 @@ export interface OpenCodeToolArgs {
   readonly model?: string
   readonly label?: string
   readonly background?: boolean
+  readonly auto_background_ms?: number
 }
 
 export interface CreateOpenCodeToolOptions {
@@ -110,6 +111,10 @@ export function createOpenCodeTool(
           type: 'boolean',
           description: 'When true, return immediately while OpenCode continues running; poll with `status`.',
         },
+        auto_background_ms: {
+          type: 'number',
+          description: 'Optional cutoff in ms: wait synchronously up to this duration, then seamlessly transition to background if still running.',
+        },
       },
     },
     ...(options.turnTimeoutMs ? { timeoutMs: options.turnTimeoutMs } : {}),
@@ -140,6 +145,8 @@ export function createOpenCodeTool(
           sessions: { type: 'array', items: { type: 'object', additionalProperties: true } },
           toolSummary: { type: 'array', items: { type: 'object', additionalProperties: true } },
           lspDiagnostics: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          alerts: { type: 'array', items: { type: 'object', additionalProperties: true } },
+          handoff: { type: 'object', additionalProperties: true },
         },
       },
       render: (_args, value): DshContentBlock[] => [{ type: 'text', text: renderToolValue(value) }],
@@ -157,6 +164,7 @@ export function createOpenCodeTool(
             model: args.model,
             label: args.label,
             background: args.background,
+            autoBackgroundMs: args.auto_background_ms,
             signal: exec.signal,
           })
           return serializeTurnOutcome('start', outcome, maxOutputChars, options.getMonitorUrl?.())
@@ -169,6 +177,7 @@ export function createOpenCodeTool(
             prompt,
             model: args.model,
             background: args.background,
+            autoBackgroundMs: args.auto_background_ms,
             signal: exec.signal,
           })
           return serializeTurnOutcome('followup', outcome, maxOutputChars, options.getMonitorUrl?.())
@@ -181,6 +190,7 @@ export function createOpenCodeTool(
             prompt,
             model: args.model,
             background: args.background,
+            autoBackgroundMs: args.auto_background_ms,
             signal: exec.signal,
           })
           return serializeTurnOutcome('steer', outcome, maxOutputChars, options.getMonitorUrl?.())
@@ -245,6 +255,9 @@ function parseArgs(raw: unknown): OpenCodeToolArgs {
     ...(typeof obj.model === 'string' ? { model: obj.model } : {}),
     ...(typeof obj.label === 'string' ? { label: obj.label } : {}),
     ...(typeof obj.background === 'boolean' ? { background: obj.background } : {}),
+    ...(typeof obj.auto_background_ms === 'number' && Number.isFinite(obj.auto_background_ms) && obj.auto_background_ms >= 0
+      ? { auto_background_ms: obj.auto_background_ms }
+      : {}),
   }
 }
 
@@ -266,7 +279,10 @@ function serializeTurnOutcome(
     sessionId: outcome.sessionId,
     state: outcome.state,
     background: outcome.background,
+    ...(outcome.autoBackgrounded ? { autoBackgrounded: true } : {}),
+    turnCount: outcome.turnCount,
     ...(monitorUrl ? { monitorUrl } : {}),
+    ...(outcome.currentActivity ? { currentActivity: outcome.currentActivity } : {}),
     output: truncateOutputForParent(outcome.output, maxOutputChars),
     toolSummary: outcome.toolTraces.slice(-10).map(t => ({
       tool: t.tool,
@@ -274,6 +290,8 @@ function serializeTurnOutcome(
       ...(t.summary ? { summary: t.summary } : {}),
     })),
     lspDiagnostics: outcome.lspDiagnostics.slice(-10),
+    alerts: outcome.alerts,
+    ...(outcome.handoff ? { handoff: outcome.handoff } : {}),
   }
 }
 
@@ -301,6 +319,8 @@ function serializeSnapshot(
       ...(t.summary ? { summary: t.summary } : {}),
     })),
     lspDiagnostics: snap.lspDiagnostics.slice(-10),
+    alerts: snap.alerts,
+    ...(snap.handoff ? { handoff: snap.handoff } : {}),
   }
 }
 
@@ -337,7 +357,39 @@ function renderToolValue(value: unknown): string {
     lines.push(`Activity: ${rec.currentActivity}`)
   }
   if (rec.background === true) {
-    lines.push('Running in background. Call `opencode` with `action: "status"` to check progress or `action: "steer"` to redirect.')
+    lines.push(
+      rec.autoBackgrounded === true
+        ? 'Turn exceeded auto-background threshold and is continuing in background. Check `status` or open Live Monitor, or use `steer` to redirect.'
+        : 'Running in background. Call `opencode` with `action: "status"` to check progress or `action: "steer"` to redirect.',
+    )
+  }
+
+  const alerts = Array.isArray(rec.alerts) ? rec.alerts : []
+  if (alerts.length > 0) {
+    lines.push(
+      '',
+      'Alerts:',
+      ...alerts.map(item => {
+        const a = item as Record<string, unknown>
+        return `- [${String(a.severity ?? 'warning').toUpperCase()}] ${String(a.code ?? '')}: ${String(a.message ?? '')}`
+      }),
+    )
+  }
+
+  if (rec.handoff && typeof rec.handoff === 'object') {
+    const h = rec.handoff as Record<string, unknown>
+    const changed = Array.isArray(h.changedFiles) ? h.changedFiles : []
+    lines.push(
+      '',
+      `Structured Handoff: turns=${String(h.turnCount ?? 0)}/${String(h.maxTurnsPerSession ?? 8)}, lspErrors=${String(h.lspErrorCount ?? 0)}, lspWarnings=${String(h.lspWarningCount ?? 0)}, changedFiles=${changed.length}`,
+    )
+    if (changed.length > 0) {
+      lines.push(...changed.slice(0, 15).map(f => `  ${String(f)}`))
+      if (changed.length > 15) lines.push(`  ...and ${changed.length - 15} more`)
+    }
+    if (typeof h.diffStat === 'string' && h.diffStat.length > 0) {
+      lines.push(h.diffStat)
+    }
   }
   if (typeof rec.output === 'string' && rec.output.length > 0) {
     lines.push('', rec.output)

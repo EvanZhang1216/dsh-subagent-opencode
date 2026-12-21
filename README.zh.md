@@ -168,6 +168,9 @@ dsh plugin --profile web add dsh-subagent-opencode
 | `maxOutputChars` | `number` | `8000` | 单轮回传给父代理的最大输出字符数（默认 8000，超长时保留头尾摘要以控制主上下文成本）。 |
 | `enableMonitor` | `boolean` | `true` | 是否启动插件内置的零依赖 **Live Monitor 实时进度看板**（默认 `http://127.0.0.1:4099`，实时查看工具时间线、LSP 诊断、耗时并支持一键 Stop）。 |
 | `monitorPort` | `number` | `4099` | Live Monitor 优先监听的本地端口（端口被占用时自动回退到随机空闲端口）。 |
+| `autoBackgroundMs` | `number` | `0` | 可选超时自动转后台阈值（ms）：同步轮次超过该时长自动无感切入后台继续运行并返回句柄（默认 `0` 关闭）。 |
+| `maxTurnsPerSession` | `number` | `8` | 单会话建议轮次上限，达到后触发 `TURN_BUDGET_REACHED` 告警提醒验收或升级给人类决策。 |
+| `stallThresholdMs` | `number` | `90000` | 运行中会话无活动超时阈值（ms），超时触发 `SESSION_STALLED` 告警并在面板高亮。 |
 | `env` | `Record<string, string>` | `{}` | 额外显式注入子进程的环境变量。 |
 
 ---
