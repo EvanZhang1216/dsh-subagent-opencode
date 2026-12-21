@@ -89,8 +89,13 @@ npm i -g opencode-ai
 
 ### 2. 在 DeepSeek Harness 中安装（零配置开箱即用！）
 
+- **DSH Desktop 客户端**：打开 **设置 → 插件**，直接搜索并安装 `dsh-subagent-opencode`，启用后重启即可。
+- **DSH CLI（`web` / `tui` / `headless` profile）**：
+
 ```bash
-dsh plugin add dsh-subagent-opencode
+dsh plugin --profile web add dsh-subagent-opencode
+# 如使用 tui profile：
+# dsh plugin --profile tui add dsh-subagent-opencode
 ```
 
 装完重启 DSH 即可直接开用 —— **插件会自动沿用你 DSH 里已有的 `DEEPSEEK_API_KEY`（默认使用 `deepseek/deepseek-flash`），完全不需要手动改任何配置文件！**

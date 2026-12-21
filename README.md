@@ -89,8 +89,13 @@ npm i -g opencode-ai
 
 ### 2. Install Plugin in DeepSeek Harness (Zero Config!)
 
+- **DSH Desktop App**: Open **Settings → Plugins** and install `dsh-subagent-opencode` directly from npm, then restart.
+- **DSH CLI (`web` / `tui` / `headless` profile)**:
+
 ```bash
-dsh plugin add dsh-subagent-opencode
+dsh plugin --profile web add dsh-subagent-opencode
+# or for the tui profile:
+# dsh plugin --profile tui add dsh-subagent-opencode
 ```
 
 That's it! Restart DSH and start coding — **`dsh-subagent-opencode` automatically detects and reuses your existing DSH `DEEPSEEK_API_KEY` with `deepseek/deepseek-flash`**, with **zero YAML editing required**.
