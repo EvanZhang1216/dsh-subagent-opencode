@@ -11,30 +11,29 @@ export function buildDelegationGuidance(
 ): string | undefined {
   if (mode === 'passive') return undefined
 
+  const sharedRules = [
+    `- **No premature over-design**: OpenCode has its own file search, LSP diagnostics, and shell. Do NOT spend turns reading the whole repo, inventing extra requirements, or writing monolithic implementation plans before delegating. Pass the user's original goal plus concrete constraints directly to \`${toolName}\`.`,
+    `- **Bounded dispatch contract (blind specialist)**: OpenCode does NOT see this conversation history. Never write "as discussed above". Every \`action: "start"\` prompt must explicitly state: (1) target \`cwd\` / file boundaries, (2) negative constraints (what NOT to touch or add), (3) Definition of Done (e.g. \`typecheck\`/\`test\` passing), and (4) request a concise summary-only hand-back (changed files, verification commands & results, known limits).`,
+    `- **Sync by default; isolate parallel runs**: Call \`action: "start"\` synchronously by default (omit \`background: true\`) — never spin in a \`status\` polling loop for a single task. Only use \`background: true\` when fanning out truly independent subtasks; when parallel runs touch the same git repository, pass \`worktree: true\` on \`start\` and \`cleanup_worktree: true\` on \`stop\` after review/merge.`,
+    `- **Phase large work & keep the user informed**: For large projects, split into 2 focused turns (\`start\` core implementation + \`typecheck\`/\`build\` -> \`followup\` tests & docs) so files land quickly. Before delegating a long run and at key milestones, send a 1-2 sentence update (sharing the \`Live Monitor\` URL when returned).`,
+    `- **Steer & circuit-break (no silent takeover)**: If \`Structured Handoff\` reports \`lspErrors > 0\` or failing tests, send exact errors back via \`followup\`. If a background run drifts, use \`steer\` rather than immediately calling \`stop\`. On \`REPEATED_TOOL_ERROR\` or \`TURN_BUDGET_REACHED\` (2-3 consecutive failures), halt blind retries and escalate diagnostics to the user instead of silently stopping OpenCode to rewrite everything yourself.`,
+    `- **Low-token verification**: Inspect \`Structured Handoff\` (\`changedFiles\`, \`diffStat\`, \`lspErrors\`) first, run \`typecheck\`/\`test\`, and spot-check only key \`src/\` files — avoid reading entire generated test suites or long READMEs into the main context unless a test fails.`,
+  ]
+
   if (mode === 'aggressive') {
     return [
       `## OpenCode Coding Executor (\`${toolName}\`) — Mandatory Delegation Policy`,
-      `- Your role is **Architect & Reviewer** (requirements, planning, task breakdown, and final verification).`,
-      `- **Delegate ALL coding implementation, multi-file edits, new modules/services/MCP servers, refactoring, debugging, and test runs to \`${toolName}\`** instead of manually editing files step-by-step with local patch/shell tools.`,
-      `- Workflow:`,
-      `  1. Plan the architecture and acceptance criteria clearly.`,
-      `  2. Call \`${toolName}\` with \`action: "start"\` and a concise, self-contained implementation spec (OpenCode has built-in LSP diagnostics and isolated context).`,
-      `  3. **Keep the user informed (L1 Milestone Updates)**: before delegating a long task, briefly tell the user what you are delegating and share the \`Live Monitor\` URL (if returned) so they can watch live progress. At natural checkpoints (phase finished, review findings, final verification), send a 1-2 sentence progress update.`,
-      `  4. For large single-module projects, split into 2-3 focused phases (\`start\` core implementation + typecheck -> \`followup\` tests & docs) instead of one monolithic turn. For independent, non-overlapping directories/modules (or separate git worktrees), launch parallel \`background: true\` sessions and check progress with \`status\`.`,
-      `  5. Use \`action: "followup"\` on the returned \`session_id\` for iterations/fixes, \`action: "steer"\` to redirect an active background run, and \`action: "status"\` to inspect tool traces and LSP diagnostics.`,
-      `  6. Keep verification token-efficient: run \`typecheck\`/\`test\` and inspect \`git diff --stat\` plus key \`src/\` files only; avoid reading full lengthy test files or long READMEs into the main conversation unless a test fails.`,
+      `- Your role is **Orchestrator & Verifier** (scoping, routing, review, and final verification).`,
+      `- **Delegate ALL coding implementation, multi-file edits, new modules/services/MCP servers, refactoring, debugging, and test suites to \`${toolName}\`** instead of editing code files step-by-step locally.`,
+      ...sharedRules,
     ].join('\n')
   }
 
   // Default: 'prefer'
   return [
     `## OpenCode Coding Executor (\`${toolName}\`) — Preferred Implementation Engine`,
-    `- Prefer delegating non-trivial coding work to \`${toolName}\` so the main conversation stays clean while OpenCode executes with built-in LSP diagnostics and isolated context.`,
-    `- **Use \`${toolName}\` (\`action: "start"\`) first** for: creating new modules/services/MCP servers, multi-file features, refactoring, bug investigation with code edits, and writing/running test suites.`,
-    `- Keep direct local edits only for trivial one-line tweaks or read-only inspection/verification.`,
-    `- **Milestone Progress Updates**: For multi-step or long-running tasks, send a brief 1-2 sentence update to the user at each milestone (and share the \`Live Monitor\` URL when returned) so the user never waits in the dark.`,
-    `- For large projects, prefer splitting into focused phases (\`start\` core implementation -> \`followup\` tests & docs) or running parallel \`background: true\` sessions on non-overlapping directories/worktrees, reporting progress via \`status\`.`,
-    `- For iterative changes on the same task, continue with \`action: "followup"\` using the returned \`session_id\`; if a background run drifts, redirect it safely with \`action: "steer"\`.`,
-    `- During verification, prefer running \`typecheck\`/\`test\` and checking \`git diff --stat\` or targeted \`src/\` files instead of reading entire generated test suites or long docs into the main context.`,
+    `- Prefer delegating non-trivial coding work (new modules/services/MCP servers, multi-file features, refactoring, bug fixes, test suites) to \`${toolName}\` so the main conversation stays lean while OpenCode executes with built-in LSP diagnostics and isolated context.`,
+    `- Reserve direct local edits for trivial one-line tweaks or read-only verification.`,
+    ...sharedRules,
   ].join('\n')
 }
